@@ -7,15 +7,27 @@ set -Eeuo pipefail
 PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 
 # Terminal colors
-RESET='\033[0m'
-BOLD='\033[1m'
-DIM='\033[2m'
+RESET=$'\033[0m'
+BOLD=$'\033[1m'
+DIM=$'\033[2m'
 
-GREEN='\033[38;5;78m'
-WHITE='\033[38;5;255m'
-GRAY='\033[38;5;245m'
-RED='\033[38;5;203m'
-YELLOW='\033[38;5;221m'
+GREEN=$'\033[38;5;78m'
+WHITE=$'\033[38;5;255m'
+GRAY=$'\033[38;5;245m'
+RED=$'\033[38;5;203m'
+YELLOW=$'\033[38;5;221m'
+
+# Installation progress
+TOTAL_STEPS=9
+CURRENT_STEP=0
+
+start_step() {
+    ((++CURRENT_STEP))
+
+    printf '\n'
+    printf "  ${GREEN}${BOLD}[%02d/%02d]${RESET} %s\n" \
+        "$CURRENT_STEP" "$TOTAL_STEPS" "$1"
+}
 
 # UI
 print_header() {
@@ -66,3 +78,7 @@ print_section "INSTALLATION INITIALIZATION"
 print_info "Project: $PROJECT_ROOT"
 print_info "Platform: Linux"
 print_success "Installer initialized"
+
+start_step "Checking system requirements"
+start_step "Checking required packages"
+start_step "Checking Vulkan support"

@@ -4,6 +4,9 @@ project(gamestat_frame_capture VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# Store library lookup paths as $ORIGIN-relative instead of the absolute build directory,
+# so the built libraries keep working if the project folder is moved or renamed.
+set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
 include(GNUInstallDirs)
 
 option(GAMESTAT_BUILD_VULKAN "Build the Vulkan implicit/explicit layer" ON)

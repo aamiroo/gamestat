@@ -10,6 +10,7 @@
 #include <climits>
 #include <cstdlib>
 #include <string>
+#include <sys/prctl.h>
 
 // Fix: added #include <csignal> above
 
@@ -194,12 +195,18 @@ bool BackendCommunicator::launch_backend() {
     if (!path_exists(python)) python = root + "/.venv/bin/python";
     if (!path_exists(python)) python = "python3";
 
+    const pid_t parent_pid = getpid();
     backend_process_ = fork();
     if (backend_process_ < 0) {
         perror("Failed to fork");
         return false;
     }
     if (backend_process_ == 0) {
+        // Die together with the overlay: otherwise a crashed overlay leaves the backend
+        // running and holding the capture socket.
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() != parent_pid) _exit(1);   // parent already gone
+
         dup2(pipe_fds_[1], STDOUT_FILENO);
         close(pipe_fds_[0]);
         close(pipe_fds_[1]);
@@ -224,6 +231,9 @@ bool BackendCommunicator::launch_backend() {
 bool BackendCommunicator::parse_telemetry(const std::string& json_str) {
     try {
         auto j = nlohmann::json::parse(json_str);
+
+        // The render thread reads data_ through get_telemetry(), so write it under the lock
+        std::lock_guard<std::mutex> lock(mutex_);
 
         // Parse CPU data
         if (j.contains("cpu") && j["cpu"].is_object()) {
@@ -252,7 +262,7 @@ bool BackendCommunicator::parse_telemetry(const std::string& json_str) {
             if (ram.contains("percent") && ram["percent"].is_number()) {
                 data_.ram.usage = static_cast<float>(ram["percent"].get<double>());
             }
-            data_.ram.available = true;
+            data_.ram.is_available = true;
         }
 
         // Parse GPU data

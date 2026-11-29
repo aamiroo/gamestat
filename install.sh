@@ -1,124 +1,111 @@
 #!/usr/bin/env bash
+# GameStat installer
+# Builds the backend, frame capture module and overlay, registers the Vulkan layer,
+# creates the user config and installs the `gamestat` launcher.
+# Safe to run again: the user config is never overwritten.
+#
+# Usage: ./install.sh [-y|--yes]
+#   -y, --yes   answer "yes" to every question (system packages, uv)
 
 set -Eeuo pipefail
 
-# Project root
 PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+ORIGINAL_PATH="$PATH"
 
-# Terminal colors
-RESET=$'\033[0m'
-BOLD=$'\033[1m'
-DIM=$'\033[2m'
+ASSUME_YES=0
+for arg in "$@"; do
+    case "$arg" in
+        -y|--yes) ASSUME_YES=1 ;;
+        -h|--help) sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "Unknown option: $arg (try --help)" >&2; exit 2 ;;
+    esac
+done
 
-GREEN=$'\033[38;5;78m'
-WHITE=$'\033[38;5;255m'
-GRAY=$'\033[38;5;245m'
-RED=$'\033[38;5;203m'
-YELLOW=$'\033[38;5;221m'
+# Terminal colors (off when not a terminal or NO_COLOR is set)
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    RESET=$'\033[0m'; BOLD=$'\033[1m'
+    GREEN=$'\033[38;5;78m'; GRAY=$'\033[38;5;245m'; RED=$'\033[38;5;203m'; YELLOW=$'\033[38;5;221m'
+else
+    RESET=""; BOLD=""; GREEN=""; GRAY=""; RED=""; YELLOW=""
+fi
+[[ -t 1 ]] && IS_TTY=1 || IS_TTY=0
 
-# Installation progress
-TOTAL_STEPS=13
+# Progress
+TOTAL_STEPS=8
 CURRENT_STEP=0
 STEP_DESC=""
 STEP_WARNINGS=()
 STEP_REPORTED=0
 CAPTURED_OUTPUT=""
 
-start_step() {
-    ((++CURRENT_STEP))
+clear_line() { ((IS_TTY)) && printf '\r\033[K' || true; }
 
-    STEP_DESC="$1"
-    STEP_WARNINGS=()
-    STEP_REPORTED=0
-}
-
-step_line() {
-    local status="$1" color="$2" joined
-    printf "  ${color}${BOLD}[%02d/%02d]${RESET} %-42s ${color}%s${RESET}" \
-        "$CURRENT_STEP" "$TOTAL_STEPS" "$STEP_DESC" "$status"
+step_line() {  # step_line STATUS COLOR
+    local joined
+    clear_line
+    printf "  %s%s[%02d/%02d]%s %-38s %s%s%s" "$2" "$BOLD" "$CURRENT_STEP" "$TOTAL_STEPS" "$RESET" \
+        "$STEP_DESC" "$2" "$1" "$RESET"
     if ((${#STEP_WARNINGS[@]})); then
         printf -v joined '%s; ' "${STEP_WARNINGS[@]}"
-        printf " ${YELLOW}[WARN: %s]${RESET}" "${joined%; }"
+        printf " %s[WARN: %s]%s" "$YELLOW" "${joined%; }" "$RESET"
     fi
     printf '\n'
 }
 
+start_step() {
+    ((++CURRENT_STEP))
+    STEP_DESC="$1"
+    STEP_WARNINGS=()
+    STEP_REPORTED=0
+    # Shown while the step runs; replaced by the result line when it finishes
+    ((IS_TTY)) && printf "  %s[%02d/%02d]%s %-38s %s...%s" "$GRAY" "$CURRENT_STEP" "$TOTAL_STEPS" "$RESET" \
+        "$STEP_DESC" "$GRAY" "$RESET" || true
+}
+
 finish_step() {
-    local status="${1:-OK}"
     ((STEP_REPORTED)) && return 0
     STEP_REPORTED=1
-    case "$status" in
-        OK) step_line "OK" "$GREEN" ;;
-        SKIP) step_line "SKIP" "$YELLOW" ;;
+    case "${1:-OK}" in
+        OK)     step_line "OK" "$GREEN" ;;
+        SKIP)   step_line "SKIP" "$YELLOW" ;;
         FAILED) step_line "FAILED" "$RED" ;;
     esac
 }
 
-fail_step() {
-    ((STEP_REPORTED)) && return 0
-    finish_step FAILED
-}
+print_warning() { STEP_WARNINGS+=("$1"); }
+print_error()   { clear_line; printf "  %s[FAIL]%s %s\n" "$RED" "$RESET" "$1" >&2; }
 
-# UI
-print_header() {
-    if [[ -t 1 ]]; then
-        clear
-    fi
-
-    printf '\n'
-    printf "  ${GREEN}${BOLD}GAMESTAT${RESET} ${GRAY}/ SYSTEM TOOLS${RESET}\n"
-    printf "  ${GRAY}HARDWARE TELEMETRY & PERFORMANCE MONITOR${RESET}\n"
-    printf '\n'
-    printf "  ${GRAY}------------------------------------------------${RESET}\n"
-    printf '\n'
-}
-
-print_section() {
-    printf '\n'
-    printf "  ${GREEN}${BOLD}%s${RESET}\n" "$1"
-    printf "  ${GRAY}------------------------------------------------${RESET}\n"
-}
-
-print_info() { :; }
-
-print_success() { :; }
-
-print_warning() {
-    STEP_WARNINGS+=("$1")
-}
-
-print_error() {
-    printf "  ${RED}[FAIL]${RESET} %s\n" "$1" >&2
-}
-
-print_step() {
-    printf '\n'
-    printf "  ${GREEN}${BOLD}[%s]${RESET} %s\n" "$1" "$2"
-}
-
-# Helpers
 on_error() {
     local code=$?
-    fail_step
+    finish_step FAILED
     print_error "Installation aborted at line $1 (exit $code)"
     exit "$code"
 }
 
 die() {
-    fail_step
+    finish_step FAILED
     print_error "$1"
     exit 1
 }
 
-report_failed_command() {
-    print_error "Command failed: $1"
-    if [[ -n "$2" ]]; then
-        printf '%s\n' "$2" >&2
-    fi
+trap 'on_error $LINENO' ERR
+
+# Helpers
+have_cmd() { command -v "$1" >/dev/null 2>&1; }
+pc_exists() { have_cmd pkg-config && pkg-config --exists "$@"; }
+
+# Yes/no question. "Yes" with --yes; "no" when there is no terminal to answer on.
+ask() {
+    ((ASSUME_YES)) && return 0
+    [[ -t 0 && -t 1 ]] || return 1
+    local reply
+    clear_line
+    read -r -p "  ${YELLOW}?${RESET} $1 [Y/n] " reply || return 1
+    [[ -z "$reply" || "$reply" =~ ^[Yy]([Ee][Ss])?$ ]]
 }
 
 run_quiet() {
-    local quoted arg display="" status=0
+    local status=0 quoted arg display=""
     for arg in "$@"; do
         printf -v quoted '%q' "$arg"
         display+="${display:+ }$quoted"
@@ -127,503 +114,226 @@ run_quiet() {
         return 0
     else
         status=$?
-        report_failed_command "$display" "$CAPTURED_OUTPUT"
+        print_error "Command failed: $display"
+        [[ -n "$CAPTURED_OUTPUT" ]] && printf '%s\n' "$CAPTURED_OUTPUT" >&2
         return "$status"
     fi
 }
 
 run_quiet_script() {
-    local script="$1" status=0
-    if CAPTURED_OUTPUT="$(bash -o pipefail -c "$script" 2>&1)"; then
+    local status=0
+    if CAPTURED_OUTPUT="$(bash -o pipefail -c "$1" 2>&1)"; then
         return 0
     else
         status=$?
-        report_failed_command "$script" "$CAPTURED_OUTPUT"
+        print_error "Command failed: $1"
+        [[ -n "$CAPTURED_OUTPUT" ]] && printf '%s\n' "$CAPTURED_OUTPUT" >&2
         return "$status"
     fi
 }
 
-have_cmd() {
-    command -v "$1" >/dev/null 2>&1
-}
-
+# A CMake cache from another location (moved or renamed project) breaks the build
 reset_stale_cache() {
     local build_dir="$1" source_dir="$2"
-    if [[ -f "$build_dir/CMakeCache.txt" ]] && \
+    if [[ -f "$build_dir/CMakeCache.txt" ]] &&
        ! grep -Fxq "CMAKE_HOME_DIRECTORY:INTERNAL=$source_dir" "$build_dir/CMakeCache.txt"; then
-        print_warning "stale CMake cache; regenerating"
+        print_warning "stale CMake cache regenerated"
         rm -f -- "$build_dir/CMakeCache.txt"
         rm -rf -- "$build_dir/CMakeFiles"
     fi
 }
 
-python_at_least_313() {
-    local version
-    version="$("$1" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" || return 1
-    [[ "$version" == 3.* ]] || [[ "$version" == [4-9].* ]] || [[ "$version" == [1-9][0-9].* ]] || return 1
-    local major="${version%%.*}"
-    local minor="${version#*.}"
-    ((major > 3 || minor >= 13))
-}
+# ---------------------------------------------------------------- start
+((IS_TTY)) && printf '\n'
+printf "  %s%sGAMESTAT%s %s/ INSTALLER%s\n" "$GREEN" "$BOLD" "$RESET" "$GRAY" "$RESET"
+printf "  %s%s%s\n\n" "$GRAY" "$PROJECT_ROOT" "$RESET"
 
-install_packages() {
-    (($#)) || return 0
-    if ((CAN_INSTALL == 0)); then
-        print_error "Root privileges or non-interactive sudo are required to install: $*"
-        return 1
-    fi
-
-    case "$PKG_MANAGER" in
-        apt)
-            run_quiet "${SUDO[@]}" apt-get update -qq || return $?
-            run_quiet "${SUDO[@]}" apt-get install -y --no-install-recommends "$@" || return $?
-            ;;
-        dnf)
-            run_quiet "${SUDO[@]}" dnf install -y "$@" || return $?
-            ;;
-        zypper)
-            run_quiet "${SUDO[@]}" zypper --non-interactive install "$@" || return $?
-            ;;
-        pacman)
-            run_quiet "${SUDO[@]}" pacman -S --noconfirm --needed "$@" || return $?
-            ;;
-        apk)
-            run_quiet "${SUDO[@]}" apk add --no-cache "$@" || return $?
-            ;;
-        *)
-            print_error "Unsupported package manager; install manually: $*"
-            return 1
-            ;;
-    esac
-}
-
-trap 'on_error $LINENO' ERR
-
-# Start installer
-print_header
-
-print_section "INSTALLATION INITIALIZATION"
-
-print_info "Project: $PROJECT_ROOT"
-print_info "Platform: Linux"
-print_success "Installer initialized"
-
-start_step "Detecting system and environment"
+# 1. System
+start_step "Checking system"
 [[ "$(uname -s)" == "Linux" ]] || die "GameStat installer supports Linux only"
-[[ -d "$PROJECT_ROOT/back" && -d "$PROJECT_ROOT/front" && \
-   -d "$PROJECT_ROOT/frame-capture" && -d "$PROJECT_ROOT/imgui" ]] || \
-    die "Project layout incomplete under $PROJECT_ROOT"
+for dir in back front frame-capture imgui config; do
+    [[ -d "$PROJECT_ROOT/$dir" ]] || die "Project layout incomplete: missing $dir/"
+done
 [[ -w "$PROJECT_ROOT" ]] || die "Project directory is not writable: $PROJECT_ROOT"
-print_info "Kernel: $(uname -s) $(uname -r) ($(uname -m))"
-print_info "User: $(id -un) (uid $(id -u))"
-print_info "Home: $HOME"
-print_success "System and project layout detected"
-finish_step OK
 
-start_step "Detecting distribution / package manager"
-DISTRO="unknown"
-if [[ -r /etc/os-release ]]; then
-    # shellcheck source=/dev/null
-    . /etc/os-release
-    DISTRO="${PRETTY_NAME:-${NAME:-unknown}}"
-fi
 PKG_MANAGER="unknown"
-if have_cmd apt-get; then
-    PKG_MANAGER=apt
-elif have_cmd dnf; then
-    PKG_MANAGER=dnf
-elif have_cmd zypper; then
-    PKG_MANAGER=zypper
-elif have_cmd pacman; then
-    PKG_MANAGER=pacman
-elif have_cmd apk; then
-    PKG_MANAGER=apk
-fi
-print_info "Distribution: $DISTRO"
-print_info "Package manager: $PKG_MANAGER"
+for candidate in apt-get dnf zypper pacman apk; do
+    if have_cmd "$candidate"; then PKG_MANAGER="${candidate%-get}"; break; fi
+done
 
-PKG_CXX=""
-PKG_MAKE=""
-PKG_CMAKE=""
-PKG_PKGCONFIG=""
-PKG_GLFW=""
-PKG_VULKAN=""
-PKG_X11=()
-PKG_GL=()
-PKG_EGL=()
-PKG_VULKAN_TOOLS=""
+# Required: toolchain, CMake, GLFW, Vulkan.  Optional: X11 (overlay above fullscreen games),
+# GLX/EGL (OpenGL capture), vulkan-tools.
 case "$PKG_MANAGER" in
-    apt)
-        PKG_CXX=build-essential
-        PKG_MAKE=build-essential
-        PKG_CMAKE=cmake
-        PKG_PKGCONFIG=pkg-config
-        PKG_GLFW=libglfw3-dev
-        PKG_VULKAN=libvulkan-dev
-        PKG_X11=(libx11-dev libxext-dev)
-        PKG_GL=(libgl-dev)
-        PKG_EGL=(libegl-dev)
-        PKG_VULKAN_TOOLS=vulkan-tools
-        ;;
-    dnf)
-        PKG_CXX=gcc-c++
-        PKG_MAKE=make
-        PKG_CMAKE=cmake
-        PKG_PKGCONFIG=pkgconf-pkg-config
-        PKG_GLFW=glfw-devel
-        PKG_VULKAN=vulkan-devel
-        PKG_X11=(libX11-devel libXext-devel)
-        PKG_GL=(mesa-libGL-devel)
-        PKG_EGL=(mesa-libEGL-devel)
-        PKG_VULKAN_TOOLS=vulkan-tools
-        ;;
-    zypper)
-        PKG_CXX=gcc-c++
-        PKG_MAKE=make
-        PKG_CMAKE=cmake
-        PKG_PKGCONFIG=pkg-config
-        PKG_GLFW=glfw3-devel
-        PKG_VULKAN=vulkan-devel
-        PKG_X11=(libX11-devel libXext-devel)
-        PKG_GL=(Mesa-libGL-devel)
-        PKG_EGL=(Mesa-libEGL-devel)
-        PKG_VULKAN_TOOLS=vulkan-tools
-        ;;
-    pacman)
-        PKG_CXX=base-devel
-        PKG_MAKE=base-devel
-        PKG_CMAKE=cmake
-        PKG_PKGCONFIG=pkgconf
-        PKG_GLFW=glfw
-        PKG_VULKAN=vulkan-headers
-        PKG_X11=(libx11 libxext)
-        PKG_GL=(mesa)
-        PKG_EGL=(mesa)
-        PKG_VULKAN_TOOLS=vulkan-tools
-        ;;
-    apk)
-        PKG_CXX=build-base
-        PKG_MAKE=build-base
-        PKG_CMAKE=cmake
-        PKG_PKGCONFIG=pkgconf
-        PKG_GLFW=glfw-dev
-        PKG_VULKAN=vulkan-headers
-        PKG_X11=(libx11-dev libxext-dev)
-        PKG_GL=(mesa-dev)
-        PKG_EGL=(mesa-dev)
-        PKG_VULKAN_TOOLS=vulkan-tools
-        ;;
+    apt)    PKG_REQ=(build-essential cmake pkg-config libglfw3-dev libvulkan-dev)
+            PKG_OPT=(libx11-dev libxext-dev libgl-dev libegl-dev vulkan-tools) ;;
+    dnf)    PKG_REQ=(gcc-c++ make cmake pkgconf-pkg-config glfw-devel vulkan-devel)
+            PKG_OPT=(libX11-devel libXext-devel mesa-libGL-devel mesa-libEGL-devel vulkan-tools) ;;
+    zypper) PKG_REQ=(gcc-c++ make cmake pkg-config glfw3-devel vulkan-devel)
+            PKG_OPT=(libX11-devel libXext-devel Mesa-libGL-devel Mesa-libEGL-devel vulkan-tools) ;;
+    pacman) PKG_REQ=(base-devel cmake pkgconf glfw vulkan-headers vulkan-icd-loader)
+            PKG_OPT=(libx11 libxext mesa vulkan-tools) ;;
+    apk)    PKG_REQ=(build-base cmake pkgconf glfw-dev vulkan-headers vulkan-loader-dev)
+            PKG_OPT=(libx11-dev libxext-dev mesa-dev vulkan-tools) ;;
+    *)      PKG_REQ=(); PKG_OPT=() ;;
 esac
-print_success "Package names selected"
 finish_step OK
 
-start_step "Checking permissions and sudo availability"
-SUDO=()
-CAN_INSTALL=0
-if ((EUID == 0)); then
-    CAN_INSTALL=1
-    print_warning "running as root; sudo off"
-elif have_cmd sudo && sudo -n true 2>/dev/null; then
-    SUDO=(sudo -n)
-    CAN_INSTALL=1
-    print_success "Non-interactive sudo available"
-else
-    print_warning "no non-interactive sudo; manual install needed"
-fi
-finish_step OK
-
+# 2. System dependencies
 start_step "Checking system dependencies"
-print_info "Required: C++ toolchain, CMake, make, pkg-config, Vulkan dev, GLFW dev"
-print_info "Optional: X11/Xext, GLX/EGL dev headers, vulkan-tools"
-REQUIRED_PKGS=()
-OPTIONAL_PKGS=()
-if [[ -n "$PKG_CXX" ]] && ! have_cmd c++; then REQUIRED_PKGS+=("$PKG_CXX"); fi
-if [[ -n "$PKG_MAKE" ]] && ! have_cmd make; then REQUIRED_PKGS+=("$PKG_MAKE"); fi
-if [[ -n "$PKG_CMAKE" ]] && ! have_cmd cmake; then REQUIRED_PKGS+=("$PKG_CMAKE"); fi
-if [[ -n "$PKG_PKGCONFIG" ]] && ! have_cmd pkg-config; then REQUIRED_PKGS+=("$PKG_PKGCONFIG"); fi
-if [[ -n "$PKG_GLFW" ]] && ! pkg-config --exists glfw3; then REQUIRED_PKGS+=("$PKG_GLFW"); fi
-if [[ -n "$PKG_VULKAN" ]] && ! pkg-config --exists vulkan; then REQUIRED_PKGS+=("$PKG_VULKAN"); fi
+NEED_REQ=0
+NEED_OPT=0
+{ have_cmd c++ && have_cmd make && have_cmd cmake && pc_exists glfw3 vulkan; } || NEED_REQ=1
+{ pc_exists x11 xext && pc_exists gl && pc_exists egl; } || NEED_OPT=1
 
-if ! pkg-config --exists x11 xext; then
-    OPTIONAL_PKGS+=("${PKG_X11[@]}")
-    print_warning "X11/Xext dev absent; no fullscreen overlay"
-fi
-if ! pkg-config --exists gl; then
-    OPTIONAL_PKGS+=("${PKG_GL[@]}")
-    print_warning "GLX dev absent; interceptor skipped"
-fi
-if ! pkg-config --exists egl; then
-    OPTIONAL_PKGS+=("${PKG_EGL[@]}")
-    print_warning "EGL dev absent; interceptor skipped"
-fi
-if [[ -n "$PKG_VULKAN_TOOLS" ]] && ! have_cmd vulkaninfo; then
-    OPTIONAL_PKGS+=("$PKG_VULKAN_TOOLS")
-fi
+if ((NEED_REQ || NEED_OPT)); then
+    PKGS=("${PKG_REQ[@]}")
+    ((NEED_OPT)) && PKGS+=("${PKG_OPT[@]}")
+    KIND="required"; ((NEED_REQ)) || KIND="optional (X11/GLX/EGL support)"
 
-if ((${#REQUIRED_PKGS[@]})); then
-    print_info "Installing required packages: ${REQUIRED_PKGS[*]}"
-    install_packages "${REQUIRED_PKGS[@]}" || die "Required package installation failed"
-else
-    print_success "All required system dependencies present"
-fi
-if ((${#OPTIONAL_PKGS[@]})); then
-    if ((CAN_INSTALL)) && [[ "$PKG_MANAGER" != unknown ]]; then
-        print_info "Installing optional packages: ${OPTIONAL_PKGS[*]}"
-        install_packages "${OPTIONAL_PKGS[@]}" || print_warning "optional package install failed; continuing"
+    SUDO=()
+    ((EUID != 0)) && have_cmd sudo && SUDO=(sudo)
+
+    if [[ "$PKG_MANAGER" == unknown ]]; then
+        ((NEED_REQ)) && die "Unknown package manager: install the build tools, CMake, GLFW and Vulkan development files manually"
+        print_warning "optional X11/GLX/EGL dev files missing"
+    elif ((EUID != 0)) && ((${#SUDO[@]} == 0)); then
+        ((NEED_REQ)) && die "Root access is required to install: ${PKGS[*]}"
+        print_warning "optional X11/GLX/EGL dev files missing"
+    elif ask "Install $KIND packages with $PKG_MANAGER (${PKGS[*]})?"; then
+        if ((${#SUDO[@]})); then clear_line; "${SUDO[@]}" -v; fi
+        case "$PKG_MANAGER" in
+            apt)    run_quiet "${SUDO[@]}" apt-get update -qq
+                    run_quiet "${SUDO[@]}" apt-get install -y --no-install-recommends "${PKGS[@]}" ;;
+            dnf)    run_quiet "${SUDO[@]}" dnf install -y "${PKGS[@]}" ;;
+            zypper) run_quiet "${SUDO[@]}" zypper --non-interactive install "${PKGS[@]}" ;;
+            pacman) run_quiet "${SUDO[@]}" pacman -S --noconfirm --needed "${PKGS[@]}" ;;
+            apk)    run_quiet "${SUDO[@]}" apk add --no-cache "${PKGS[@]}" ;;
+        esac
     else
-        print_warning "optional pkgs skipped: ${OPTIONAL_PKGS[*]}"
+        ((NEED_REQ)) && die "Required packages not installed. Install manually: ${PKGS[*]}"
+        print_warning "optional X11/GLX/EGL dev files skipped"
     fi
 fi
-
-for tool in c++ make cmake pkg-config; do
-    have_cmd "$tool" || die "Required command still missing after installation: $tool"
-done
-pkg-config --exists glfw3 || die "GLFW development files unavailable"
-pkg-config --exists vulkan || die "Vulkan development files unavailable"
-print_success "Required build tools and development files verified"
+{ have_cmd c++ && have_cmd make && have_cmd cmake && pc_exists glfw3 vulkan; } ||
+    die "Build tools or GLFW/Vulkan development files still missing"
 finish_step OK
 
-start_step "Verifying Python 3.13+ availability"
-PYTHON_CMD=""
-for candidate in python3 python3.13 python3.14; do
-    if have_cmd "$candidate" && python_at_least_313 "$candidate"; then
-        PYTHON_CMD="$candidate"
-        break
-    fi
-done
-if [[ -n "$PYTHON_CMD" ]]; then
-    print_success "System Python $("$PYTHON_CMD" --version 2>&1) at $(command -v "$PYTHON_CMD")"
-else
-    print_warning "system Python 3.13+ absent; using uv Python"
-fi
-finish_step OK
-
-start_step "Detecting or installing uv"
+# 3. Backend
+start_step "Setting up backend (uv)"
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 if ! have_cmd uv; then
-    print_info "Installing uv to the user home directory"
+    have_cmd curl || have_cmd wget || die "uv is missing, and curl or wget is needed to install it"
+    ask "Install uv (https://astral.sh/uv/install.sh) into your home directory?" ||
+        die "uv is required. Install it from https://docs.astral.sh/uv/ and run this again"
     if have_cmd curl; then
         run_quiet_script 'curl -LsSf https://astral.sh/uv/install.sh | sh'
-    elif have_cmd wget; then
-        run_quiet_script 'wget -qO- https://astral.sh/uv/install.sh | sh'
     else
-        die "curl or wget is required to install uv"
+        run_quiet_script 'wget -qO- https://astral.sh/uv/install.sh | sh'
     fi
     export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+    have_cmd uv || die "uv installation failed"
 fi
-have_cmd uv || die "uv installation failed"
-run_quiet uv --version
-if [[ -z "$PYTHON_CMD" ]]; then
-    run_quiet uv python install 3.13
-    run_quiet uv python find 3.13
-fi
-finish_step OK
-
-start_step "Installing backend dependencies"
-[[ -f "$PROJECT_ROOT/back/pyproject.toml" && -f "$PROJECT_ROOT/back/uv.lock" ]] || \
+[[ -f "$PROJECT_ROOT/back/pyproject.toml" && -f "$PROJECT_ROOT/back/uv.lock" ]] ||
     die "back/pyproject.toml or back/uv.lock missing"
-run_quiet_script "cd $(printf '%q' "$PROJECT_ROOT/back") && uv sync --locked"
+run_quiet uv --directory "$PROJECT_ROOT/back" sync --locked
 VENV_PYTHON="$PROJECT_ROOT/back/.venv/bin/python"
-[[ -x "$VENV_PYTHON" ]] || die "Backend virtual environment missing at $VENV_PYTHON"
-run_quiet "$VENV_PYTHON" - "$PROJECT_ROOT/frame-capture" <<'PY'
-import pathlib
-import sys
-
-import gamestat_capture
-import psutil  # noqa: F401
-import pynvml  # noqa: F401  (provided by nvidia-ml-py)
-
-root = pathlib.Path(sys.argv[1]).resolve()
-location = pathlib.Path(gamestat_capture.__file__).resolve()
-if root not in location.parents:
-    raise SystemExit("gamestat_capture resolved outside project: %s" % location)
-PY
-print_success "uv environment: $VENV_PYTHON"
-print_success "psutil, nvidia-ml-py and local gamestat-frame-capture verified"
+[[ -x "$VENV_PYTHON" ]] || die "Backend environment missing: $VENV_PYTHON"
+run_quiet "$VENV_PYTHON" -c 'import gamestat_capture, psutil, pynvml'
 finish_step OK
 
-start_step "Configuring and building frontend (Release)"
+JOBS="$(nproc 2>/dev/null || printf '1')"
+
+# 4. Frontend
+start_step "Building overlay"
 FRONT_BUILD="$PROJECT_ROOT/front/build"
 FRONTEND_BIN="$FRONT_BUILD/game_stat_overlay"
-JOBS="$(nproc 2>/dev/null || printf '1')"
 reset_stale_cache "$FRONT_BUILD" "$PROJECT_ROOT/front"
 run_quiet cmake -S "$PROJECT_ROOT/front" -B "$FRONT_BUILD" -DCMAKE_BUILD_TYPE=Release
 run_quiet cmake --build "$FRONT_BUILD" --parallel "$JOBS"
-[[ -x "$FRONTEND_BIN" ]] || die "Frontend executable was not built: $FRONTEND_BIN"
-if ! pkg-config --exists x11 xext; then
-    print_warning "X11/Xext support disabled"
-else
-    print_success "X11/Xext support available"
-fi
-print_success "Frontend: $FRONTEND_BIN"
+[[ -x "$FRONTEND_BIN" ]] || die "Overlay was not built: $FRONTEND_BIN"
+pc_exists x11 xext || print_warning "no X11: overlay cannot rise above fullscreen games"
 finish_step OK
 
-start_step "Configuring and building frame capture (Release)"
+# 5. Frame capture + Vulkan layer
+start_step "Building frame capture + Vulkan layer"
 FRAME_DIR="$PROJECT_ROOT/frame-capture"
 FRAME_BUILD="$FRAME_DIR/build"
-USER_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
-if [[ "$USER_DATA_DIR" != /* ]]; then
-    print_warning "XDG_DATA_HOME not absolute; using default"
-    USER_DATA_DIR="$HOME/.local/share"
-fi
-USER_DATA_DIR="${USER_DATA_DIR%/}"
-VULKAN_LAYER_DIR="$USER_DATA_DIR/vulkan/implicit_layer.d"
-# The generated manifest uses ../../../<libdir> relative to its own directory.
-# Install under the parent of XDG_DATA_HOME so that path resolves to <prefix>/lib.
-INSTALL_PREFIX="$(dirname -- "$USER_DATA_DIR")"
-INSTALL_DATADIR="$(basename -- "$USER_DATA_DIR")"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+[[ "$DATA_HOME" == /* ]] || DATA_HOME="$HOME/.local/share"
+DATA_HOME="${DATA_HOME%/}"
+LAYER_DIR="$DATA_HOME/vulkan/implicit_layer.d"
+MANIFEST_FILE="$LAYER_DIR/VkLayer_GAMestat_frame_capture.json"
+# The generated manifest points to ../../../lib relative to itself, so install under the
+# parent of the data directory (default: ~/.local -> ~/.local/lib and ~/.local/share).
 reset_stale_cache "$FRAME_BUILD" "$FRAME_DIR"
 run_quiet cmake -S "$FRAME_DIR" -B "$FRAME_BUILD" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX="$INSTALL_PREFIX" \
-    -DCMAKE_INSTALL_DATADIR="$INSTALL_DATADIR" \
+    -DCMAKE_INSTALL_PREFIX="$(dirname -- "$DATA_HOME")" \
+    -DCMAKE_INSTALL_DATADIR="$(basename -- "$DATA_HOME")" \
     -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_INSTALL_RPATH='$ORIGIN'
-FC_CONFIGURE_LOG="$CAPTURED_OUTPUT"
+CONFIGURE_LOG="$CAPTURED_OUTPUT"
 run_quiet cmake --build "$FRAME_BUILD" --parallel "$JOBS"
-[[ -f "$FRAME_BUILD/libgamestat_event.so" ]] || die "gamestat_event target was not built"
+[[ -f "$FRAME_BUILD/libgamestat_event.so" ]] || die "Frame capture core was not built"
 
-VULKAN_BUILT=1
-if grep -q "Vulkan layer will not be built" <<<"$FC_CONFIGURE_LOG"; then
-    VULKAN_BUILT=0
-fi
-if ((VULKAN_BUILT)) && [[ ! -f "$FRAME_BUILD/libgamestat_vulkan_layer.so" ]]; then
-    die "Vulkan layer target was configured but not built"
-fi
-GLX_BUILT=0
-EGL_BUILT=0
-if grep -q "GLX development files not found" <<<"$FC_CONFIGURE_LOG"; then
-    print_warning "GLX interceptor not built (optional)"
-elif [[ -f "$FRAME_BUILD/libgamestat_opengl_intercept.so" ]]; then
-    GLX_BUILT=1
-    print_success "GLX interceptor built"
-else
-    print_warning "GLX interceptor not built (optional)"
-fi
-if grep -q "EGL development files not found" <<<"$FC_CONFIGURE_LOG"; then
-    print_warning "EGL interceptor not built (optional)"
-elif [[ -f "$FRAME_BUILD/libgamestat_egl_intercept.so" ]]; then
-    EGL_BUILT=1
-    print_success "EGL interceptor built"
-else
-    print_warning "EGL interceptor not built (optional)"
-fi
-if ((VULKAN_BUILT)); then
-    print_success "Vulkan layer built: $FRAME_BUILD/libgamestat_vulkan_layer.so"
-else
-    print_warning "Vulkan layer skipped (dev files absent)"
-fi
-print_success "Frame capture core: $FRAME_BUILD/libgamestat_event.so"
-finish_step OK
-
-start_step "Installing Vulkan layer manifest"
-MANIFEST_FILE=""
 LIB_ABS=""
-if ((VULKAN_BUILT)); then
+if [[ -f "$FRAME_BUILD/libgamestat_vulkan_layer.so" ]]; then
     run_quiet cmake --install "$FRAME_BUILD"
-    MANIFEST_FILE="$VULKAN_LAYER_DIR/VkLayer_GAMestat_frame_capture.json"
-    [[ -f "$MANIFEST_FILE" ]] || die "CMake did not install the layer manifest: $MANIFEST_FILE"
-    run_quiet "$VENV_PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1]))["layer"]["library_path"])' "$MANIFEST_FILE"
-    LIB_REL="$CAPTURED_OUTPUT"
-    run_quiet "$VENV_PYTHON" -c 'import os, sys; print(os.path.realpath(os.path.join(sys.argv[1], sys.argv[2])))' "$VULKAN_LAYER_DIR" "$LIB_REL"
+    [[ -f "$MANIFEST_FILE" ]] || die "Layer manifest was not installed: $MANIFEST_FILE"
+    # The library path in the manifest must resolve to a file whose dependencies are found
+    run_quiet "$VENV_PYTHON" -c 'import json, os, sys
+m = sys.argv[1]
+lib = json.load(open(m))["layer"]["library_path"]
+print(os.path.realpath(os.path.join(os.path.dirname(m), lib)))' "$MANIFEST_FILE"
     LIB_ABS="$CAPTURED_OUTPUT"
-    [[ -f "$LIB_ABS" ]] || die "Manifest library target missing: $LIB_ABS"
-    run_quiet "$VENV_PYTHON" - "$MANIFEST_FILE" "$LIB_ABS" <<'PY'
-import json
-import os
-import sys
-
-manifest_path = sys.argv[1]
-layer = json.load(open(manifest_path))["layer"]
-if layer["name"] != "VK_LAYER_GAMestat_frame_capture":
-    raise SystemExit("unexpected layer name: %s" % layer["name"])
-resolved = os.path.realpath(os.path.join(os.path.dirname(manifest_path), layer["library_path"]))
-if resolved != os.path.realpath(sys.argv[2]):
-    raise SystemExit("manifest library path mismatch: %s" % resolved)
-PY
+    [[ -f "$LIB_ABS" ]] || die "Manifest points to a missing library: $LIB_ABS"
     if have_cmd ldd && ldd "$LIB_ABS" 2>/dev/null | grep -q 'not found'; then
-        die "Vulkan layer has unresolved shared libraries: $LIB_ABS"
+        die "Vulkan layer has unresolved libraries: $LIB_ABS"
     fi
-    print_success "Manifest: $MANIFEST_FILE"
-    print_success "Library: $LIB_ABS (relative path resolved from manifest)"
-    finish_step OK
 else
-    print_warning "Vulkan layer absent; manifest skipped"
-    finish_step SKIP
+    print_warning "Vulkan layer not built (Vulkan games get no FPS)"
 fi
-
-start_step "Initializing configuration"
-CONFIG_FILE="$PROJECT_ROOT/config/config"
-if [[ -e "$CONFIG_FILE" ]]; then
-    print_info "Existing configuration preserved: $CONFIG_FILE"
-elif [[ -f "$PROJECT_ROOT/config/config-example" ]]; then
-    cp -n -- "$PROJECT_ROOT/config/config-example" "$CONFIG_FILE"
-    print_success "Configuration created from config-example: $CONFIG_FILE"
-else
-    print_warning "config-example missing; defaults used"
-fi
+grep -q "GLX development files not found" <<<"$CONFIGURE_LOG" && print_warning "GLX capture skipped"
+grep -q "EGL development files not found" <<<"$CONFIGURE_LOG" && print_warning "EGL capture skipped"
 finish_step OK
 
+# 6. User config
+start_step "Creating user config"
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+[[ "$CONFIG_HOME" == /* ]] || CONFIG_HOME="$HOME/.config"
+USER_CONFIG="${CONFIG_HOME%/}/gamestat/config"
+if [[ -e "$USER_CONFIG" ]]; then
+    finish_step SKIP   # existing config is kept
+else
+    [[ -f "$PROJECT_ROOT/config/config-example" ]] || die "config/config-example is missing"
+    mkdir -p -- "$(dirname -- "$USER_CONFIG")"
+    cp -- "$PROJECT_ROOT/config/config-example" "$USER_CONFIG"
+    finish_step OK
+fi
+
+# 7. Launcher
 start_step "Installing launcher"
 BIN_DIR="$HOME/.local/bin"
 LAUNCHER="$BIN_DIR/gamestat"
-mkdir -p "$BIN_DIR"
-{
-    printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' '# Generated by install.sh.'
-    printf 'export GAMESTAT_ROOT=%q\n' "$PROJECT_ROOT"
-    printf 'exec %q "$@"\n' "$FRONTEND_BIN"
-} > "$LAUNCHER"
-chmod +x "$LAUNCHER"
-print_success "Launcher: $LAUNCHER"
+[[ -f "$PROJECT_ROOT/gamestat" ]] || die "gamestat script is missing from the project"
+chmod +x "$PROJECT_ROOT/gamestat"
+mkdir -p -- "$BIN_DIR"
+ln -sf -- "$PROJECT_ROOT/gamestat" "$LAUNCHER"
+case ":$ORIGINAL_PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *) print_warning "~/.local/bin is not in PATH" ;;
+esac
 finish_step OK
 
-start_step "Verifying installed components"
-VERIFY_FAILED=0
-verify_file() {
-    local label="$1" path="$2" mode="$3"
-    if { [[ "$mode" == x && -x "$path" ]] || [[ "$mode" == f && -f "$path" ]]; }; then
-        print_success "$label: $path"
-    else
-        print_error "$label missing or not accessible: $path"
-        VERIFY_FAILED=1
-    fi
-}
-verify_file "Frontend executable" "$FRONTEND_BIN" x
-verify_file "Backend interpreter" "$VENV_PYTHON" x
-verify_file "Configuration" "$CONFIG_FILE" f
-verify_file "Launcher" "$LAUNCHER" x
-verify_file "Frame capture core" "$FRAME_BUILD/libgamestat_event.so" f
-if ((VULKAN_BUILT)); then
-    verify_file "Vulkan layer (build)" "$FRAME_BUILD/libgamestat_vulkan_layer.so" f
-    verify_file "Vulkan layer (installed)" "$LIB_ABS" f
-    verify_file "Vulkan layer manifest" "$MANIFEST_FILE" f
-else
-    print_warning "Vulkan layer skipped (optional)"
-fi
-if ((GLX_BUILT)); then
-    verify_file "GLX interceptor" "$FRAME_BUILD/libgamestat_opengl_intercept.so" f
-else
-    print_warning "GLX interceptor skipped (optional)"
-fi
-if ((EGL_BUILT)); then
-    verify_file "EGL interceptor" "$FRAME_BUILD/libgamestat_egl_intercept.so" f
-else
-    print_warning "EGL interceptor skipped (optional)"
-fi
-if ((VERIFY_FAILED)); then
-    die "Final verification failed"
-fi
+# 8. Verify
+start_step "Verifying installation"
+for file in "$FRONTEND_BIN" "$VENV_PYTHON" "$LAUNCHER" "$FRAME_BUILD/libgamestat_event.so" "$USER_CONFIG"; do
+    [[ -e "$file" ]] || die "Missing after install: $file"
+done
 finish_step OK
 
-print_section "INSTALLATION COMPLETE"
-printf "  ${GREEN}${BOLD}RESULT${RESET}    OK\n"
-printf "  ${GREEN}${BOLD}LAUNCHER${RESET}  gamestat\n"
-printf "  ${GRAY}Binary${RESET}     %s\n" "$FRONTEND_BIN"
-printf "  ${GRAY}Backend${RESET}    %s\n" "$VENV_PYTHON"
-printf "  ${GRAY}Config${RESET}     %s\n" "$CONFIG_FILE"
-printf "  ${GRAY}Launcher${RESET}   %s\n" "$LAUNCHER"
-printf "  ${GRAY}Capture${RESET}    %s\n" "$FRAME_BUILD"
-if ((VULKAN_BUILT)); then
-    printf "  ${GRAY}Vulkan${RESET}     %s\n" "$LIB_ABS"
-    printf "  ${GRAY}Manifest${RESET}   %s\n" "$MANIFEST_FILE"
-fi
+# Summary
+printf "\n  %s%sDone.%s\n\n" "$GREEN" "$BOLD" "$RESET"
+printf "  %sRun a game%s   gamestat ./your-game\n" "$GRAY" "$RESET"
+printf "  %sSteam%s        gamestat %%command%%\n" "$GRAY" "$RESET"
+printf "  %sConfig%s       %s\n\n" "$GRAY" "$RESET" "$USER_CONFIG"

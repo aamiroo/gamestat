@@ -7,8 +7,37 @@
 #include <cstring>
 #include <chrono>
 #include <csignal>
+#include <climits>
+#include <cstdlib>
+#include <string>
 
 // Fix: added #include <csignal> above
+
+namespace {
+
+bool path_exists(const std::string& path) {
+    return access(path.c_str(), F_OK) == 0;
+}
+
+// Project root: GAMESTAT_ROOT if set, otherwise derived from the location of this
+// executable (<root>/front/build/game_stat_overlay), so it can be started from anywhere.
+std::string project_root() {
+    const char* env = std::getenv("GAMESTAT_ROOT");
+    if (env && *env) return env;
+
+    char buf[PATH_MAX];
+    const ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+    if (n <= 0) return ".";
+    std::string path(buf, static_cast<size_t>(n));
+    for (int i = 0; i < 3; ++i) {   // strip: executable, build/, front/
+        const size_t pos = path.find_last_of('/');
+        if (pos == std::string::npos) return ".";
+        path.erase(pos);
+    }
+    return path;
+}
+
+}  // namespace
 
 // Constructor - initializes pipe FDs and sets non-blocking mode
 BackendCommunicator::BackendCommunicator() {
@@ -152,6 +181,19 @@ void BackendCommunicator::read_loop() {
 }
 
 bool BackendCommunicator::launch_backend() {
+    // Locate the backend relative to the project root (no fixed install path)
+    const std::string root = project_root();
+    const std::string script = root + "/back/main.py";
+    if (!path_exists(script)) {
+        std::cerr << "Backend not found: " << script
+                  << " (set GAMESTAT_ROOT to the project folder)" << std::endl;
+        return false;
+    }
+    // Prefer the project's virtual environment, fall back to the system python3
+    std::string python = root + "/back/.venv/bin/python";
+    if (!path_exists(python)) python = root + "/.venv/bin/python";
+    if (!path_exists(python)) python = "python3";
+
     backend_process_ = fork();
     if (backend_process_ < 0) {
         perror("Failed to fork");
@@ -164,14 +206,14 @@ bool BackendCommunicator::launch_backend() {
         setenv("PYTHONUNBUFFERED", "1", 1);
 
         char* args[] = {
-            (char*)"/home/user/Project/gamestat/.venv/bin/python",
+            (char*)python.c_str(),
             (char*)"-u",
-            (char*)"/home/user/Project/gamestat/back/main.py",
+            (char*)script.c_str(),
             nullptr
         };
 
-        execv(args[0], args);
-        perror("execv failed");
+        execvp(args[0], args);   // searches PATH when the interpreter is plain "python3"
+        perror("execvp failed");
         exit(1);
     }
     close(pipe_fds_[1]);

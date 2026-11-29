@@ -14,7 +14,8 @@ find_package(Vulkan REQUIRED)
 pkg_check_modules(GS_X11 QUIET x11 xext)
 
 # Add Dear ImGui source files from project directory
-set(IMGUI_DIR "/home/user/Project/gamestat/imgui" CACHE PATH "Dear ImGui source directory")
+# Default: <project root>/imgui (this file is in <project root>/front)
+set(IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../imgui" CACHE PATH "Dear ImGui source directory")
 
 # Collect ImGui source files
 file(GLOB IMGUI_SOURCES
@@ -95,8 +96,8 @@ endif()
 target_include_directories(game_stat_overlay PRIVATE
     "${IMGUI_DIR}"
     "${IMGUI_DIR}/backends"
-    "/home/user/Project/gamestat/front/nlohmann"
-    "/home/user/Project/gamestat/front"
+    "${CMAKE_CURRENT_SOURCE_DIR}/nlohmann"
+    "${CMAKE_CURRENT_SOURCE_DIR}"
     ${GLFW3_INCLUDE_DIRS}
 )
 

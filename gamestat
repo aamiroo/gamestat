@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# gamestat - run a game with the GameStat overlay
+#
+# Usage:
+#   gamestat <command> [args...]
+#   Steam (Launch Options):  gamestat %command%
+#
+# Starts the overlay if it is not already running, enables frame capture for the game,
+# and closes the overlay again when the game exits (only if this script started it).
+
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+OVERLAY="$ROOT/front/build/game_stat_overlay"
+SOCKET="${GAMESTAT_SOCKET:-/tmp/gamestat.sock}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/gamestat"
+LOG="$STATE_DIR/overlay.log"
+WAIT_SECONDS=10
+
+if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
+    CYAN=$'\e[36m'; GREEN=$'\e[32m'; YELLOW=$'\e[33m'; RED=$'\e[31m'; BOLD=$'\e[1m'; RESET=$'\e[0m'
+else
+    CYAN=""; GREEN=""; YELLOW=""; RED=""; BOLD=""; RESET=""
+fi
+
+say()  { printf '%s%sgamestat%s %s\n' "$BOLD" "$CYAN" "$RESET" "$1" >&2; }
+ok()   { printf '%s%sgamestat%s %s%s%s\n' "$BOLD" "$CYAN" "$RESET" "$GREEN" "$1" "$RESET" >&2; }
+warn() { printf '%s%sgamestat%s %s%s%s\n' "$BOLD" "$CYAN" "$RESET" "$YELLOW" "$1" "$RESET" >&2; }
+err()  { printf '%s%sgamestat%s %s%s%s\n' "$BOLD" "$CYAN" "$RESET" "$RED" "$1" "$RESET" >&2; }
+
+usage() {
+    cat <<EOF
+Usage: gamestat <command> [args...]
+
+Runs <command> (your game) with the GameStat overlay.
+
+  gamestat ./your-game
+  gamestat %command%          (Steam Launch Options)
+
+Environment:
+  GAMESTAT_SOCKET   capture socket path (default: /tmp/gamestat.sock)
+  NO_COLOR          disable colors
+EOF
+}
+
+case "${1:-}" in
+    ""|-h|--help) usage; [[ -z "${1:-}" ]] && exit 1; exit 0 ;;
+esac
+
+if [[ ! -x "$OVERLAY" ]]; then
+    err "Overlay not found: $OVERLAY"
+    err "Run $ROOT/install.sh first."
+    exit 1
+fi
+
+overlay_running() {
+    # Match the full command line: the name "game_stat_overlay" is longer than the 15
+    # characters the kernel keeps, so matching by process name never succeeds.
+    pgrep -f "^$OVERLAY( |\$)" >/dev/null 2>&1
+}
+
+OVERLAY_PID=""
+
+cleanup() {
+    if [[ -n "$OVERLAY_PID" ]]; then
+        kill "$OVERLAY_PID" 2>/dev/null
+        wait "$OVERLAY_PID" 2>/dev/null
+        say "Overlay stopped."
+    fi
+}
+
+if overlay_running; then
+    ok "Overlay already running."
+else
+    mkdir -p "$STATE_DIR"
+    # A leftover socket from a crashed run would make us think the overlay is ready
+    [[ -S "$SOCKET" ]] && rm -f "$SOCKET"
+
+    say "Starting overlay..."
+    "$OVERLAY" >"$LOG" 2>&1 &
+    OVERLAY_PID=$!
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    # The capture socket appears once the backend is up
+    for ((i = 0; i < WAIT_SECONDS * 10; i++)); do
+        [[ -S "$SOCKET" ]] && break
+        if ! kill -0 "$OVERLAY_PID" 2>/dev/null; then
+            err "Overlay exited unexpectedly. Log: $LOG"
+            OVERLAY_PID=""
+            exit 1
+        fi
+        sleep 0.1
+    done
+    if [[ -S "$SOCKET" ]]; then
+        ok "Overlay ready."
+    else
+        warn "Overlay is taking long to start; launching the game anyway. Log: $LOG"
+    fi
+fi
+
+export GAMESTAT_VULKAN_CAPTURE=1
+
+say "Launching: $*"
+"$@"
+status=$?
+exit "$status"

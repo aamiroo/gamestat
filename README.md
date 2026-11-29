@@ -202,7 +202,7 @@ uv sync
 cd ..
 ```
 
-The Python backend and its dependencies are managed through uv.
+The Python backend and its dependencies are managed through uv. This also installs the frame capture Python package.
 
 #### 5. Build the frontend
 
@@ -222,8 +222,6 @@ front/build/game_stat_overlay
 
 #### 6. Build the frame capture module
 
-FPS monitoring requires the frame capture module:
-
 ```bash
 cmake -S frame-capture -B frame-capture/build -DCMAKE_BUILD_TYPE=Release
 
@@ -232,19 +230,13 @@ cmake --build frame-capture/build -j"$(nproc)"
 
 Build it in its final location. The libraries store the path of the build directory, so rebuild after moving or renaming `frame-capture`.
 
-#### 7. Install the capture Python package
+#### 7. Register the Vulkan layer
 
-Install the capture package into the backend environment:
-
-```bash
-uv pip install -e frame-capture --python back/.venv/bin/python
-```
-
-#### 8. Register the Vulkan layer
-
-Create the layer manifest (replace the path if the project is not in `~/Project/gamestat`):
+From the project root, create the layer manifest:
 
 ```bash
+PROJECT_ROOT="$(pwd)"
+
 mkdir -p ~/.local/share/vulkan/implicit_layer.d
 
 cat > ~/.local/share/vulkan/implicit_layer.d/VkLayer_GAMestat_frame_capture.json <<EOF
@@ -253,7 +245,7 @@ cat > ~/.local/share/vulkan/implicit_layer.d/VkLayer_GAMestat_frame_capture.json
   "layer": {
     "name": "VK_LAYER_GAMestat_frame_capture",
     "type": "GLOBAL",
-    "library_path": "$HOME/Project/gamestat/frame-capture/build/libgamestat_vulkan_layer.so",
+    "library_path": "${PROJECT_ROOT}/frame-capture/build/libgamestat_vulkan_layer.so",
     "api_version": "1.3.0",
     "implementation_version": "1",
     "description": "GameStat frame timing capture layer",
@@ -271,7 +263,7 @@ EOF
 
 ## Running GameStat
 
-Launch the application from the project root:
+Launch the application:
 
 ```bash
 ./front/build/game_stat_overlay
@@ -279,9 +271,9 @@ Launch the application from the project root:
 
 The frontend automatically starts the Python backend and receives hardware telemetry.
 
-> The current development version relies on project-relative resources and its configured Python environment. Run it from the project root.
+> GameStat resolves project resources and backend paths dynamically, eliminating the need for hardcoded project paths.
 >
-> The backend path is set in `front/backend.cpp` (`/home/user/Project/gamestat/...`). Adjust it if the project is located elsewhere.
+> The executable must stay inside the project (`front/build/`). If you move it, set `GAMESTAT_ROOT` to the project folder.
 
 ### Showing FPS
 

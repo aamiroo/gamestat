@@ -168,7 +168,22 @@ git clone https://github.com/aamiroo/gamestat.git
 cd gamestat
 ```
 
-#### 2. Install system dependencies
+#### 2. Run the installer
+
+```bash
+chmod +x install.sh gamestat
+./install.sh
+```
+
+The installer checks the system, asks (yes/no) before installing system packages or uv, sets up the backend, builds the overlay and the frame capture module, registers the Vulkan layer, creates your configuration in `~/.config/gamestat/config` and installs the `gamestat` command in `~/.local/bin`.
+
+Use `./install.sh --yes` to answer "yes" to every question. It is safe to run again; your configuration is never overwritten.
+
+If you prefer to install everything yourself, follow the manual steps below instead.
+
+### Manual Installation
+
+#### 1. Install system dependencies
 
 On Debian-based distributions:
 
@@ -190,11 +205,11 @@ Verify Vulkan availability:
 vulkaninfo --summary
 ```
 
-#### 3. Install uv
+#### 2. Install uv
 
 Install [uv](https://docs.astral.sh/uv/) if it is not already available.
 
-#### 4. Install backend dependencies
+#### 3. Install backend dependencies
 
 ```bash
 cd back
@@ -204,7 +219,7 @@ cd ..
 
 The Python backend and its dependencies are managed through uv. This also installs the frame capture Python package.
 
-#### 5. Build the frontend
+#### 4. Build the frontend
 
 From the project root:
 
@@ -220,7 +235,7 @@ The frontend executable is generated at:
 front/build/game_stat_overlay
 ```
 
-#### 6. Build the frame capture module
+#### 5. Build the frame capture module
 
 ```bash
 cmake -S frame-capture -B frame-capture/build -DCMAKE_BUILD_TYPE=Release
@@ -230,7 +245,7 @@ cmake --build frame-capture/build -j"$(nproc)"
 
 Build it in its final location. The libraries store the path of the build directory, so rebuild after moving or renaming `frame-capture`.
 
-#### 7. Register the Vulkan layer
+#### 6. Register the Vulkan layer
 
 From the project root, create the layer manifest:
 
@@ -263,7 +278,7 @@ EOF
 
 ## Running GameStat
 
-Launch the application:
+Launch the overlay on its own:
 
 ```bash
 ./front/build/game_stat_overlay
@@ -275,7 +290,23 @@ The frontend automatically starts the Python backend and receives hardware telem
 >
 > The executable must stay inside the project (`front/build/`). If you move it, set `GAMESTAT_ROOT` to the project folder.
 
-### Showing FPS
+### Running a Game
+
+The `gamestat` command starts the overlay, enables frame capture and launches the game. When the game exits, it closes the overlay if it started it.
+
+```bash
+gamestat ./your-game
+```
+
+Steam (Launch Options):
+
+```text
+gamestat %command%
+```
+
+Without the installer, run `./gamestat` from the project folder or link it into a folder in your `PATH`.
+
+### Showing FPS Manually
 
 Start the overlay first, then launch the game with frame capture enabled.
 
@@ -283,12 +314,6 @@ Vulkan games:
 
 ```bash
 GAMESTAT_VULKAN_CAPTURE=1 ./your-game
-```
-
-Steam (Launch Options):
-
-```text
-GAMESTAT_VULKAN_CAPTURE=1 %command%
 ```
 
 OpenGL games (GLX):
@@ -303,12 +328,15 @@ Without a running game, the FPS values show `--`.
 
 GameStat provides a simple configuration file for controlling which hardware metrics are displayed in the overlay.
 
-An example configuration is provided as `config-example`.
+An example configuration is provided as `config/config-example`.
 
-Copy it to `config` in the `config/` directory:
+The installer copies it to `~/.config/gamestat/config`. GameStat reads that file first and falls back to `config/config` in the project.
+
+To create it manually:
 
 ```bash
-cp config/config-example config/config
+mkdir -p ~/.config/gamestat
+cp config/config-example ~/.config/gamestat/config
 ```
 
 Open the configuration file and set each metric to `true` or `false`:
@@ -431,7 +459,7 @@ Transparency, click-through behavior, always-on-top behavior, and exclusive full
 
 **FPS shows `--` while a game is running**
 
-- Make sure the overlay was started and the game was launched with `GAMESTAT_VULKAN_CAPTURE=1`.
+- Make sure the game was launched with `gamestat` (or with the overlay running and `GAMESTAT_VULKAN_CAPTURE=1` set).
 - Check that the capture package is installed in the backend environment:
   `back/.venv/bin/python -c "import gamestat_capture"`
 - Check that the capture libraries can find each other:

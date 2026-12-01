@@ -43,7 +43,10 @@ clear_line() { ((IS_TTY)) && printf '\r\033[K' || true; }
 step_line() {  # step_line STATUS COLOR
     local joined
     clear_line
-    printf "  %s%s[%02d/%02d]%s %-38s %s%s%s" "$2" "$BOLD" "$CURRENT_STEP" "$TOTAL_STEPS" "$RESET" \
+    local icon="✔"
+    [[ "$1" == SKIP ]] && icon="–"
+    [[ "$1" == FAILED ]] && icon="✖"
+    printf "  %s%s%s %s[%02d/%02d]%s %-38s %s%s%s" "$2" "$BOLD" "$icon" "$GRAY" "$CURRENT_STEP" "$TOTAL_STEPS" "$RESET" \
         "$STEP_DESC" "$2" "$1" "$RESET"
     if ((${#STEP_WARNINGS[@]})); then
         printf -v joined '%s; ' "${STEP_WARNINGS[@]}"
@@ -58,7 +61,7 @@ start_step() {
     STEP_WARNINGS=()
     STEP_REPORTED=0
     # Shown while the step runs; replaced by the result line when it finishes
-    ((IS_TTY)) && printf "  %s[%02d/%02d]%s %-38s %s...%s" "$GRAY" "$CURRENT_STEP" "$TOTAL_STEPS" "$RESET" \
+    ((IS_TTY)) && printf "  %s·%s %s[%02d/%02d]%s %-38s %s...%s" "$GRAY" "$RESET" "$GRAY" "$CURRENT_STEP" "$TOTAL_STEPS" "$RESET" \
         "$STEP_DESC" "$GRAY" "$RESET" || true
 }
 
@@ -104,32 +107,108 @@ ask() {
     [[ -z "$reply" || "$reply" =~ ^[Yy]([Ee][Ss])?$ ]]
 }
 
-run_quiet() {
-    local status=0 quoted arg display=""
-    for arg in "$@"; do
-        printf -v quoted '%q' "$arg"
-        display+="${display:+ }$quoted"
-    done
-    if CAPTURED_OUTPUT="$("$@" 2>&1)"; then
-        return 0
+# Progress bar shown while a command runs: real percentage when the command prints one
+# (cmake --build), otherwise a sweeping segment. Output is kept and shown only on failure.
+BAR_WIDTH=16
+HIDE_CURSOR=$'\033[?25l'; SHOW_CURSOR=$'\033[?25h'
+LOG_FILE="$(mktemp)"
+CHILD_PID=""
+PCT=""
+
+cleanup() {
+    [[ -n "$CHILD_PID" ]] && kill "$CHILD_PID" 2>/dev/null
+    rm -f -- "$LOG_FILE"
+    ((IS_TTY)) && printf '%s' "$SHOW_CURSOR"
+    return 0
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+read_percent() {
+    local line re_pct='\[ *([0-9]+)%\]' re_frac='\[([0-9]+)/([0-9]+)\]'
+    PCT=""
+    line="$(tail -n 5 "$LOG_FILE" 2>/dev/null | grep -Eo '\[ *[0-9]+%\]|\[[0-9]+/[0-9]+\]' | tail -n 1)" || true
+    if [[ "$line" =~ $re_pct ]]; then
+        PCT=$((10#${BASH_REMATCH[1]}))
+    elif [[ "$line" =~ $re_frac ]] && ((10#${BASH_REMATCH[2]} > 0)); then
+        PCT=$((10#${BASH_REMATCH[1]} * 100 / 10#${BASH_REMATCH[2]}))
+    fi
+    ((PCT > 100)) && PCT=100
+    return 0
+}
+
+SPINNER=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+
+draw_progress() {  # draw_progress PERCENT ELAPSED TICK
+    local pct="$1" elapsed="$2" tick="$3" i bar="" label="    "
+    local seg=4 period pos=0 filled=0
+    if [[ -n "$pct" ]]; then
+        filled=$((pct * BAR_WIDTH / 100))
+        label="$(printf '%3d%%' "$pct")"
     else
-        status=$?
+        period=$((2 * (BAR_WIDTH - seg)))
+        pos=$((tick % period))
+        ((pos > BAR_WIDTH - seg)) && pos=$((period - pos))
+    fi
+    for ((i = 0; i < BAR_WIDTH; i++)); do
+        if [[ -n "$pct" ]]; then
+            if ((i < filled)); then bar+="${GREEN}━"
+            elif ((i == filled)); then bar+="${GREEN}╸"
+            else bar+="${GRAY}─"; fi
+        elif ((i >= pos && i < pos + seg)); then bar+="${GREEN}━"
+        else bar+="${GRAY}─"; fi
+    done
+    printf '\r\033[K  %s%s%s %s[%02d/%02d]%s %-38s %s%s %s%s %3ss%s' "$GREEN" "${SPINNER[tick % 10]}" "$RESET" \
+        "$GRAY" "$CURRENT_STEP" "$TOTAL_STEPS" "$RESET" "$STEP_DESC" "$bar" "$RESET" "$GRAY" "$label" "$elapsed" "$RESET"
+}
+
+progress_wait() {
+    local pid="$1" tick=0 start=$SECONDS
+    PCT=""
+    printf '%s' "$HIDE_CURSOR"
+    while kill -0 "$pid" 2>/dev/null; do
+        ((tick % 5 == 0)) && read_percent
+        draw_progress "$PCT" $((SECONDS - start)) "$tick"
+        tick=$((tick + 1))
+        sleep 0.1
+    done
+    printf '%s' "$SHOW_CURSOR"
+}
+
+run_with_progress() {  # run_with_progress DISPLAY COMMAND [ARGS...]
+    local display="$1" status=0
+    shift
+    : >"$LOG_FILE"
+    if ((IS_TTY)); then
+        "$@" </dev/null >"$LOG_FILE" 2>&1 &
+        CHILD_PID=$!
+        progress_wait "$CHILD_PID"
+        wait "$CHILD_PID" || status=$?
+        CHILD_PID=""
+    else
+        "$@" </dev/null >"$LOG_FILE" 2>&1 || status=$?
+    fi
+    CAPTURED_OUTPUT="$(<"$LOG_FILE")"
+    if ((status)); then
         print_error "Command failed: $display"
         [[ -n "$CAPTURED_OUTPUT" ]] && printf '%s\n' "$CAPTURED_OUTPUT" >&2
         return "$status"
     fi
+    return 0
+}
+
+run_quiet() {
+    local quoted arg display=""
+    for arg in "$@"; do
+        printf -v quoted '%q' "$arg"
+        display+="${display:+ }$quoted"
+    done
+    run_with_progress "$display" "$@"
 }
 
 run_quiet_script() {
-    local status=0
-    if CAPTURED_OUTPUT="$(bash -o pipefail -c "$1" 2>&1)"; then
-        return 0
-    else
-        status=$?
-        print_error "Command failed: $1"
-        [[ -n "$CAPTURED_OUTPUT" ]] && printf '%s\n' "$CAPTURED_OUTPUT" >&2
-        return "$status"
-    fi
+    run_with_progress "$1" bash -o pipefail -c "$1"
 }
 
 # A CMake cache from another location (moved or renamed project) breaks the build
@@ -151,10 +230,25 @@ printf "  %s%s%s\n\n" "$GRAY" "$PROJECT_ROOT" "$RESET"
 # 1. System
 start_step "Checking system"
 [[ "$(uname -s)" == "Linux" ]] || die "GameStat installer supports Linux only"
-for dir in back front frame-capture imgui config; do
+for dir in back front frame-capture config; do
     [[ -d "$PROJECT_ROOT/$dir" ]] || die "Project layout incomplete: missing $dir/"
 done
 [[ -w "$PROJECT_ROOT" ]] || die "Project directory is not writable: $PROJECT_ROOT"
+
+# Dear ImGui is a git submodule: a plain clone leaves imgui/ empty
+imgui_ready() {
+    [[ -f "$PROJECT_ROOT/imgui/imgui.cpp" && -f "$PROJECT_ROOT/imgui/backends/imgui_impl_vulkan.cpp" ]]
+}
+if ! imgui_ready; then
+    if [[ -e "$PROJECT_ROOT/.git" ]] && have_cmd git; then
+        ask "Dear ImGui sources are missing (git submodule). Download them now?" ||
+            die "imgui/ is empty. Run: git submodule update --init --recursive"
+        run_quiet git -C "$PROJECT_ROOT" submodule update --init --recursive imgui
+        imgui_ready || die "imgui/ sources are still missing after the download"
+    else
+        die "imgui/ is empty. Clone with: git clone --recurse-submodules https://github.com/aamiroo/gamestat.git"
+    fi
+fi
 
 PKG_MANAGER="unknown"
 for candidate in apt-get dnf zypper pacman apk; do

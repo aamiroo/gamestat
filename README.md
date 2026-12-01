@@ -164,7 +164,7 @@ The following instructions describe the current development installation workflo
 #### 1. Clone the repository
 
 ```bash
-git clone https://github.com/aamiroo/gamestat.git
+git clone --recurse-submodules https://github.com/aamiroo/gamestat.git
 cd gamestat
 ```
 

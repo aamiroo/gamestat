@@ -8,10 +8,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GLFW3 REQUIRED glfw3)
 find_package(Vulkan REQUIRED)
-# X11 + XShape: used to make the overlay window override-redirect so it can sit above
+# X11 + XShape (+ XRandr, required by GLFW native X11 header): used to make the overlay window override-redirect so it can sit above
 # fullscreen games on X11 (see x11_overlay.h). Optional: without them the overlay still
 # builds and behaves as a normal Always-on-Top window.
-pkg_check_modules(GS_X11 QUIET x11 xext)
+pkg_check_modules(GS_X11 QUIET x11 xext xrandr)
 
 # Add Dear ImGui source files from project directory
 # Default: <project root>/imgui (this file is in <project root>/front)
@@ -89,7 +89,7 @@ if(GS_X11_FOUND)
     target_include_directories(game_stat_overlay PRIVATE ${GS_X11_INCLUDE_DIRS})
     target_link_libraries(game_stat_overlay PRIVATE ${GS_X11_LDFLAGS})
 else()
-    message(WARNING "x11/xext not found: overlay cannot rise above fullscreen games on X11")
+    message(WARNING "x11/xext/xrandr not found: overlay cannot rise above fullscreen games on X11")
 endif()
 
 # Include directories

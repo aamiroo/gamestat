@@ -259,15 +259,15 @@ done
 # GLX/EGL (OpenGL capture), vulkan-tools.
 case "$PKG_MANAGER" in
     apt)    PKG_REQ=(build-essential cmake pkg-config libglfw3-dev libvulkan-dev)
-            PKG_OPT=(libx11-dev libxext-dev libgl-dev libegl-dev vulkan-tools) ;;
+            PKG_OPT=(libx11-dev libxext-dev libxrandr-dev libgl-dev libegl-dev vulkan-tools) ;;
     dnf)    PKG_REQ=(gcc-c++ make cmake pkgconf-pkg-config glfw-devel vulkan-devel)
-            PKG_OPT=(libX11-devel libXext-devel mesa-libGL-devel mesa-libEGL-devel vulkan-tools) ;;
+            PKG_OPT=(libX11-devel libXext-devel libXrandr-devel mesa-libGL-devel mesa-libEGL-devel vulkan-tools) ;;
     zypper) PKG_REQ=(gcc-c++ make cmake pkg-config glfw3-devel vulkan-devel)
-            PKG_OPT=(libX11-devel libXext-devel Mesa-libGL-devel Mesa-libEGL-devel vulkan-tools) ;;
+            PKG_OPT=(libX11-devel libXext-devel libXrandr-devel Mesa-libGL-devel Mesa-libEGL-devel vulkan-tools) ;;
     pacman) PKG_REQ=(base-devel cmake pkgconf glfw vulkan-headers vulkan-icd-loader)
-            PKG_OPT=(libx11 libxext mesa vulkan-tools) ;;
+            PKG_OPT=(libx11 libxext libxrandr mesa vulkan-tools) ;;
     apk)    PKG_REQ=(build-base cmake pkgconf glfw-dev vulkan-headers vulkan-loader-dev)
-            PKG_OPT=(libx11-dev libxext-dev mesa-dev vulkan-tools) ;;
+            PKG_OPT=(libx11-dev libxext-dev libxrandr-dev mesa-dev vulkan-tools) ;;
     *)      PKG_REQ=(); PKG_OPT=() ;;
 esac
 finish_step OK
@@ -277,7 +277,7 @@ start_step "Checking system dependencies"
 NEED_REQ=0
 NEED_OPT=0
 { have_cmd c++ && have_cmd make && have_cmd cmake && pc_exists glfw3 vulkan; } || NEED_REQ=1
-{ pc_exists x11 xext && pc_exists gl && pc_exists egl; } || NEED_OPT=1
+{ pc_exists x11 xext xrandr && pc_exists gl && pc_exists egl; } || NEED_OPT=1
 
 if ((NEED_REQ || NEED_OPT)); then
     PKGS=("${PKG_REQ[@]}")
@@ -345,7 +345,7 @@ reset_stale_cache "$FRONT_BUILD" "$PROJECT_ROOT/front"
 run_quiet cmake -S "$PROJECT_ROOT/front" -B "$FRONT_BUILD" -DCMAKE_BUILD_TYPE=Release
 run_quiet cmake --build "$FRONT_BUILD" --parallel "$JOBS"
 [[ -x "$FRONTEND_BIN" ]] || die "Overlay was not built: $FRONTEND_BIN"
-pc_exists x11 xext || print_warning "no X11: overlay cannot rise above fullscreen games"
+pc_exists x11 xext xrandr || print_warning "no X11: overlay cannot rise above fullscreen games"
 finish_step OK
 
 # 5. Frame capture + Vulkan layer

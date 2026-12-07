@@ -17,10 +17,6 @@ int main() {
         return 1;
     }
 
-    // Wait for initial data
-     // Allow time for backend to start sending data
-    std::this_thread::sleep_for(std::chrono::seconds(1));
-
     // Create and initialize overlay
      // Sets up the ImGui overlay window with specified dimensions and title
     Overlay overlay;

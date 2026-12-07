@@ -142,7 +142,4 @@ private:
 
     // Parse a single JSON telemetry block from output buffer
     bool parse_telemetry(const std::string& json_str);
-
-    // Helper to safely update data from the read thread
-    void update_data(const TelemetryData& new_data);
 };

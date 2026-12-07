@@ -5,12 +5,14 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <cstring>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <climits>
 #include <cstdlib>
 #include <string>
 #include <sys/prctl.h>
+#include <sys/wait.h>
 
 // Fix: added #include <csignal> above
 
@@ -42,13 +44,19 @@ std::string project_root() {
 
 // Constructor - initializes pipe FDs and sets non-blocking mode
 BackendCommunicator::BackendCommunicator() {
+    pipe_fds_[0] = -1;
+    pipe_fds_[1] = -1;
     if (pipe(pipe_fds_) != 0) {
         perror("Failed to create pipe");
+        pipe_fds_[0] = -1;
+        pipe_fds_[1] = -1;
+        return;
     }
     int flags = fcntl(pipe_fds_[0], F_GETFL, 0);
     if (flags >= 0) {
         fcntl(pipe_fds_[0], F_SETFL, flags | O_NONBLOCK);
     }
+    flags = fcntl(pipe_fds_[1], F_GETFL, 0);
     if (flags >= 0) {
         fcntl(pipe_fds_[1], F_SETFL, flags | O_NONBLOCK);
     }
@@ -61,6 +69,14 @@ BackendCommunicator::~BackendCommunicator() {
 
 // Start - launches the backend process and starts the read thread
 bool BackendCommunicator::start() {
+    if (worker_thread_.joinable()) {
+        return true;
+    }
+    if (pipe_fds_[0] < 0) {
+        std::cerr << "Backend pipe is not available" << std::endl;
+        return false;
+    }
+
     running_ = true;
     if (!launch_backend()) {
         std::cerr << "Failed to launch backend" << std::endl;
@@ -68,41 +84,87 @@ bool BackendCommunicator::start() {
         return false;
     }
     std::cerr << "Backend launched, process ID: " << backend_process_ << std::endl;
+
     worker_thread_ = std::thread(&BackendCommunicator::read_loop, this);
-    worker_thread_.detach();
-    std::this_thread::sleep_for(std::chrono::seconds(2));
-    std::cerr << "Checking for new data after 2 seconds..." << std::endl;
-    bool data = has_new_data();
-    std::cerr << "Has new data: " << data << std::endl;
-    if (!data) {
-        // Dump the raw pipe data for debugging
-        char buffer[4096];
-        lseek(pipe_fds_[0], 0, SEEK_SET);
-        read(pipe_fds_[0], buffer, sizeof(buffer) - 1);
-        buffer[sizeof(buffer) - 1] = '\0';
-        std::cerr << "Pipe data: " << buffer << std::endl;
+
+    // Wait briefly for first telemetry, but do not fail on slow startup.
+    // Return false only when the backend exits before becoming ready.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (has_new_data()) {
+            return true;
+        }
+
+        if (backend_process_ > 0) {
+            int status = 0;
+            pid_t result = waitpid(backend_process_, &status, WNOHANG);
+            if (result == backend_process_) {
+                std::cerr << "Backend exited before sending telemetry (status " << status << ")" << std::endl;
+                backend_process_ = 0;
+                stop();
+                return false;
+            }
+            if (result < 0 && errno != EINTR) {
+                std::cerr << "Failed to check backend process status" << std::endl;
+                stop();
+                return false;
+            }
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
-    return data;
+
+    if (!has_new_data()) {
+        std::cerr << "Backend started, waiting for first telemetry..." << std::endl;
+    }
+    return true;
 }
 
 void BackendCommunicator::stop() {
-    if (running_) {
-        running_ = false;
+    running_ = false;
+
+    if (worker_thread_.joinable()) {
+        worker_thread_.join();
+    }
+
+    if (pipe_fds_[0] >= 0) {
+        close(pipe_fds_[0]);
+        pipe_fds_[0] = -1;
     }
     if (pipe_fds_[1] >= 0) {
         close(pipe_fds_[1]);
         pipe_fds_[1] = -1;
     }
-    if (worker_thread_.joinable()) {
-        worker_thread_.join();
-    }
+
     if (backend_process_ > 0) {
         ::kill(backend_process_, SIGTERM);
+
+        // Give the backend a moment to exit cleanly, then force it if needed.
+        bool exited = false;
+        for (int i = 0; i < 20; ++i) {
+            int status = 0;
+            pid_t result = waitpid(backend_process_, &status, WNOHANG);
+            if (result == backend_process_) {
+                exited = true;
+                break;
+            }
+            if (result < 0 && errno == EINTR) {
+                continue;
+            }
+            if (result < 0) {
+                exited = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+
+        if (!exited) {
+            ::kill(backend_process_, SIGKILL);
+            while (waitpid(backend_process_, nullptr, 0) < 0 && errno == EINTR) {
+            }
+        }
+
         backend_process_ = 0;
-    }
-    if (pipe_fds_[0] >= 0) {
-        close(pipe_fds_[0]);
-        pipe_fds_[0] = -1;
     }
 }
 
@@ -134,11 +196,10 @@ void BackendCommunicator::read_loop() {
     std::string pending;
 
     while (running_) {
-        ssize_t bytes_read = read(pipe_fds_[0], buffer, sizeof(buffer) - 1);
+        ssize_t bytes_read = read(pipe_fds_[0], buffer, sizeof(buffer));
 
         if (bytes_read > 0) {
-            buffer[bytes_read] = '\0';
-            pending.append(buffer);
+            pending.append(buffer, static_cast<size_t>(bytes_read));
 
             while (true) {
                 size_t start_pos = pending.find('{');
@@ -147,9 +208,13 @@ void BackendCommunicator::read_loop() {
                     break;
                 }
 
+                if (start_pos > 0) {
+                    pending.erase(0, start_pos);
+                }
+
                 int depth = 0;
                 size_t end_pos = std::string::npos;
-                for (size_t i = start_pos; i < pending.size(); ++i) {
+                for (size_t i = 0; i < pending.size(); ++i) {
                     if (pending[i] == '{') depth++;
                     else if (pending[i] == '}') {
                         depth--;
@@ -161,21 +226,27 @@ void BackendCommunicator::read_loop() {
                 }
 
                 if (end_pos == std::string::npos) {
+                    if (pending.size() > 1024 * 1024) {
+                        pending.clear();
+                    }
                     break;
                 }
 
-                std::string json_str = pending.substr(start_pos, end_pos - start_pos);
-                pending = pending.substr(end_pos);
-
-                if (parse_telemetry(json_str)) {
-                    continue;
-                }
+                std::string json_str = pending.substr(0, end_pos);
+                pending.erase(0, end_pos);
+                parse_telemetry(json_str);
             }
         } else if (bytes_read == 0) {
             running_ = false;
-        } else if (errno == EAGAIN) {
+            break;
+        } else if (errno == EINTR) {
+            continue;
+        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        } else if (errno == EBADF) {
+            break;
         } else {
+            running_ = false;
             break;
         }
     }
@@ -207,9 +278,12 @@ bool BackendCommunicator::launch_backend() {
         prctl(PR_SET_PDEATHSIG, SIGTERM);
         if (getppid() != parent_pid) _exit(1);   // parent already gone
 
-        dup2(pipe_fds_[1], STDOUT_FILENO);
-        close(pipe_fds_[0]);
-        close(pipe_fds_[1]);
+        if (dup2(pipe_fds_[1], STDOUT_FILENO) < 0) {
+            perror("dup2 failed");
+            _exit(1);
+        }
+        if (pipe_fds_[0] >= 0) close(pipe_fds_[0]);
+        if (pipe_fds_[1] >= 0) close(pipe_fds_[1]);
         setenv("PYTHONUNBUFFERED", "1", 1);
 
         char* args[] = {
@@ -221,10 +295,13 @@ bool BackendCommunicator::launch_backend() {
 
         execvp(args[0], args);   // searches PATH when the interpreter is plain "python3"
         perror("execvp failed");
-        exit(1);
+        _exit(1);
     }
-    close(pipe_fds_[1]);
-    pipe_fds_[1] = -1;
+
+    if (pipe_fds_[1] >= 0) {
+        close(pipe_fds_[1]);
+        pipe_fds_[1] = -1;
+    }
     return true;
 }
 

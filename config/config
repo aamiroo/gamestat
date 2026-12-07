@@ -3,7 +3,10 @@
 # Copy this file to "config" (same folder) and edit it:
 #     cp config-example config
 #
-# Restart the overlay after changing it.
+# The overlay reloads this file while running, so changes are applied on the
+# next telemetry update (about once per second). No restart is needed.
+# If $XDG_CONFIG_HOME/gamestat/config (or ~/.config/gamestat/config) exists,
+# that file is used instead of this project config.
 #
 # Values: true / false  (also accepted: yes / no, on / off, 1 / 0)
 # A missing key or an invalid value (e.g. a typo like "fals") falls back to true.

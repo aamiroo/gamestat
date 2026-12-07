@@ -67,7 +67,8 @@ The project focuses on lightweight operation, responsive updates, and extensibil
 - Enable or disable individual hardware metrics.
 - Simple configuration file.
 - Choose the screen corner the overlay is placed in.
-- Changes apply while the overlay is running, no restart needed.
+- Changes are picked up while the overlay is running (on the next telemetry update, about once per second); no restart is needed.
+- User config: `$XDG_CONFIG_HOME/gamestat/config` (default `~/.config/gamestat/config`), which takes precedence over the project `config/config` file when present.
 - Default values for missing or invalid settings.
 - Extensible configuration system for future customization.
 

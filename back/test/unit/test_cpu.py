@@ -5,8 +5,6 @@ from unittest.mock import patch
 import cpu
 
 
-# CPU TEMP TESTS
-
 def test_cpu_temp_returns_package_temperature(tmp_path, monkeypatch):
 
     hwmon = tmp_path / "hwmon0"
@@ -82,8 +80,6 @@ def test_cpu_temp_returns_none_when_temperature_is_invalid(tmp_path, monkeypatch
 
     assert result is None
 
-
-# CPU USAGE TESTS
 
 def test_cpu_usage_returns_valid_value():
 

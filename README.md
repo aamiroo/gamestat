@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong>Linux Gaming Performance Monitor</strong>
-<br />
+  <br />
   Monitor your hardware. Understand your performance.
 </p>
 
@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
- <img src="image.png" alt="GameStat Overlay" />
+  <img src="image.png" alt="GameStat Overlay" />
 </p>
 
 ## Overview
@@ -77,17 +77,18 @@ The project focuses on lightweight operation, responsive updates, and extensibil
 - Modular Python and C++ architecture.
 - Automatic backend startup.
 - Asynchronous frontend/backend communication.
+- Automatic backend crash detection and recovery with limited restart attempts and progressive retry delays.
 - Dedicated frame capture and analysis components.
 - Designed for low resource consumption.
 
 ## Hardware Metrics
 
-| Component  | Monitored Metrics                                                |
-| ---------- | ---------------------------------------------------------------- |
-| CPU        | Temperature, utilization                                         |
-| RAM        | Total, used, available, usage percentage                         |
-| NVIDIA GPU | Temperature, utilization                                         |
-| VRAM       | Total, used, free, usage percentage                              |
+| Component  | Monitored Metrics |
+| ---------- | ----------------- |
+| CPU        | Temperature, utilization |
+| RAM        | Total, used, available, usage percentage |
+| NVIDIA GPU | Temperature, utilization |
+| VRAM       | Total, used, free, usage percentage |
 | GPU        | Memory controller utilization, graphics clock, power consumption |
 
 ## Architecture
@@ -123,7 +124,13 @@ A dedicated component for collecting and analyzing frame-related data.
 
 It includes native capture components and a Python interface for frame collection and analysis.
 
-The captured frame data is processed to calculate FPS statistics and provide real-time performance information to the overlay.
+The module intercepts graphics API presentation calls, including Vulkan and OpenGL, and calculates FPS using timestamps from consecutive presentation events.
+
+Average FPS, Frame Time, 1% Low, and 0.1% Low are calculated using a rolling 10-second sampling window.
+
+FPS calculations are covered by automated unit tests and have been tested with Vulkan applications. The implementation is working, although exact accuracy against physically displayed frames has not yet been independently established.
+
+Measurements represent application-side presentation timing and may differ from actual displayed frame rates due to VSync, compositors, and presentation behavior.
 
 ## Requirements
 
@@ -270,8 +277,12 @@ cat > ~/.local/share/vulkan/implicit_layer.d/VkLayer_GAMestat_frame_capture.json
       "vkGetDeviceProcAddr": "vkGetDeviceProcAddr",
       "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion"
     },
-    "enable_environment": { "GAMESTAT_VULKAN_CAPTURE": "1" },
-    "disable_environment": { "DISABLE_GAMESTAT_VULKAN_CAPTURE": "1" }
+    "enable_environment": {
+      "GAMESTAT_VULKAN_CAPTURE": "1"
+    },
+    "disable_environment": {
+      "DISABLE_GAMESTAT_VULKAN_CAPTURE": "1"
+    }
   }
 }
 EOF
@@ -410,28 +421,36 @@ X11 is the primary target for the current implementation.
 
 Transparency, click-through behavior, always-on-top behavior, and exclusive fullscreen compatibility depend on the environment and require individual testing.
 
+### Future Compatibility
+
+GameStat is actively being developed to expand hardware and desktop environment support.
+
+Additional GPU vendors, hardware monitoring capabilities, desktop environments, and display systems will be introduced progressively as development and testing continue.
+
 ## Development Status
 
-| Component                       | Status                   |
+| Component | Status |
 | ------------------------------- | ------------------------ |
-| CPU monitoring                  | Implemented              |
-| RAM monitoring                  | Implemented              |
-| NVIDIA GPU monitoring           | Implemented              |
-| VRAM monitoring                 | Implemented              |
-| Backend integration             | Implemented              |
-| C++ frontend                    | Implemented              |
-| Vulkan rendering                | Implemented              |
-| Compact monitoring overlay      | Implemented              |
-| Live metric display             | Implemented              |
-| Movable overlay                 | Implemented              |
-| Frame capture module            | Implemented              |
-| FPS monitoring                  | Implemented              |
-| FPS display in overlay          | Implemented              |
-| In-game overlay display         | Tested and working       |
-| Configuration management        | Implemented              |
-| Metric visibility configuration | Implemented              |
-| Extended game compatibility     | Requires further testing |
-| Additional hardware support     | Planned                  |
+| CPU monitoring | Implemented |
+| RAM monitoring | Implemented |
+| NVIDIA GPU monitoring | Implemented |
+| VRAM monitoring | Implemented |
+| Backend integration | Implemented |
+| Backend crash detection and recovery | Implemented |
+| C++ frontend | Implemented |
+| Vulkan rendering | Implemented |
+| Compact monitoring overlay | Implemented |
+| Live metric display | Implemented |
+| Movable overlay | Implemented |
+| Frame capture module | Implemented |
+| FPS monitoring | Implemented |
+| FPS display in overlay | Implemented |
+| In-game overlay display | Tested and working |
+| Configuration management | Implemented |
+| Metric visibility configuration | Implemented |
+| Extended game compatibility | Requires further testing |
+| Additional hardware support | Planned |
+| Additional desktop environment support | Planned |
 
 ## Roadmap
 
@@ -450,9 +469,11 @@ Transparency, click-through behavior, always-on-top behavior, and exclusive full
 - [x] Configurable metric visibility
 - [x] Movable overlay
 - [x] Advanced overlay customization
+- [x] Backend crash detection and recovery
 - [ ] Configurable window dimensions
 - [ ] Extended game compatibility testing
 - [ ] Additional GPU and hardware support
+- [ ] Additional desktop environment support
 - [ ] Installation packages for Linux distributions
 - [ ] Expanded documentation
 
@@ -462,9 +483,13 @@ Transparency, click-through behavior, always-on-top behavior, and exclusive full
 
 - Make sure the game was launched with `gamestat` (or with the overlay running and `GAMESTAT_VULKAN_CAPTURE=1` set).
 - Check that the capture package is installed in the backend environment:
+
   `back/.venv/bin/python -c "import gamestat_capture"`
+
 - Check that the capture libraries can find each other:
+
   `ldd frame-capture/build/libgamestat_vulkan_layer.so | grep gamestat`
+
   If `libgamestat_event.so` points to a missing path, rebuild `frame-capture`.
 - Test the layer outside the game with `GAMESTAT_VULKAN_CAPTURE=1 vkcube`.
 

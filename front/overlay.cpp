@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -821,9 +822,9 @@ bool Overlay::run(BackendCommunicator& communicator) {
         auto telemetry = communicator.get_telemetry();
         double age = communicator.get_age();
         metrics_.update(telemetry, age);
+        const BackendStatusSnapshot backend_status = communicator.get_status();
 
         ImVec2 fb_size = framebuffer_size();
-
 
         // The ImGui window fills the (small) overlay window; the overlay window is resized
         // to fit the content below.
@@ -840,13 +841,74 @@ bool Overlay::run(BackendCommunicator& communicator) {
                                         ImGuiWindowFlags_NoNavFocus ;
 
         ImGui::Begin("GameStat Overlay", nullptr, window_flags);
-        metrics_.render();
+
+        ImVec2 content_size = ImVec2(0.0f, 0.0f);
+        if (backend_status.status == BackendStatus::PermanentlyFailed) {
+            const char* line1 = "BACKEND CRASHED PERMANENTLY";
+            const char* line2 = "RESTART LIMIT REACHED";
+            const ImVec4 red = ImVec4(0.92f, 0.22f, 0.22f, 1.0f);
+            const ImVec2 size1 = ImGui::CalcTextSize(line1);
+            const ImVec2 size2 = ImGui::CalcTextSize(line2);
+            const float max_w = std::fmax(size1.x, size2.x);
+            const float line_spacing = ImGui::GetStyle().ItemSpacing.y + 2.0f;
+
+            ImGui::PushStyleColor(ImGuiCol_Text, red);
+            ImGui::SetCursorPosX(ImGui::GetStyle().WindowPadding.x + (max_w - size1.x) * 0.5f);
+            ImVec2 pos1 = ImGui::GetCursorScreenPos();
+            ImGui::SetCursorScreenPos(ImVec2(pos1.x + 1.0f, pos1.y));
+            ImGui::TextUnformatted(line1);
+            ImGui::SetCursorScreenPos(pos1);
+            ImGui::TextUnformatted(line1);
+
+            ImGui::Dummy(ImVec2(0.0f, line_spacing));
+            ImGui::SetCursorPosX(ImGui::GetStyle().WindowPadding.x + (max_w - size2.x) * 0.5f);
+            ImVec2 pos2 = ImGui::GetCursorScreenPos();
+            ImGui::SetCursorScreenPos(ImVec2(pos2.x + 1.0f, pos2.y));
+            ImGui::TextUnformatted(line2);
+            ImGui::SetCursorScreenPos(pos2);
+            ImGui::TextUnformatted(line2);
+            ImGui::PopStyleColor();
+
+            content_size = ImVec2(max_w, size1.y + line_spacing + size2.y);
+        } else {
+            metrics_.render();
+            content_size = metrics_.content_size();
+
+            if (backend_status.status == BackendStatus::Restarting) {
+                const auto now = std::chrono::steady_clock::now();
+                long long remaining_ms = 0;
+                if (backend_status.restart_deadline > now) {
+                    remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        backend_status.restart_deadline - now).count();
+                }
+                const long long remaining_s = (remaining_ms + 999) / 1000;
+
+                char line[128];
+                std::snprintf(line, sizeof(line), "Backend crashed - Restarting...");
+                char countdown[64];
+                std::snprintf(countdown, sizeof(countdown), "Restarting in %llds", remaining_s);
+
+                ImGui::Separator();
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.92f, 0.22f, 0.22f, 1.0f));
+                ImGui::TextUnformatted(line);
+                ImGui::TextUnformatted(countdown);
+                ImGui::PopStyleColor();
+
+                const ImVec2 line_size = ImGui::CalcTextSize(line);
+                const ImVec2 countdown_size = ImGui::CalcTextSize(countdown);
+                const float status_w = std::fmax(line_size.x, countdown_size.x);
+                const float bottom = ImGui::GetItemRectMax().y - ImGui::GetWindowPos().y - ImGui::GetStyle().WindowPadding.y;
+                content_size.x = std::fmax(content_size.x, status_w);
+                content_size.y = bottom;
+            }
+        }
+
         const ImVec2 pad = ImGui::GetStyle().WindowPadding;
         ImGui::End();
 
         // Fit the OS window to the content (applies from the next frame)
-        const int want_w = static_cast<int>(std::ceil(metrics_.content_size().x + pad.x * 2.0f));
-        const int want_h = static_cast<int>(std::ceil(metrics_.content_size().y + pad.y * 2.0f));
+        const int want_w = static_cast<int>(std::ceil(content_size.x + pad.x * 2.0f));
+        const int want_h = static_cast<int>(std::ceil(content_size.y + pad.y * 2.0f));
         int cur_w = 0, cur_h = 0;
         glfwGetWindowSize(window_, &cur_w, &cur_h);
         const OverlayPosition want_pos = metrics_.position();

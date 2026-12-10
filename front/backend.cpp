@@ -211,6 +211,8 @@ bool BackendCommunicator::start() {
         stop_requested_ = false;
         startup_done_ = false;
         startup_ok_ = false;
+        status_ = BackendStatus::Running;
+        restart_deadline_ = {};
         thread_active_ = true;
 
         worker_thread_ = std::thread(&BackendCommunicator::worker_loop, this);
@@ -319,6 +321,14 @@ bool BackendCommunicator::is_available() const {
     return data_.cpu.available || data_.ram.is_available || data_.gpu.available;
 }
 
+BackendStatusSnapshot BackendCommunicator::get_status() const {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    BackendStatusSnapshot snapshot;
+    snapshot.status = status_;
+    snapshot.restart_deadline = restart_deadline_;
+    return snapshot;
+}
+
 bool BackendCommunicator::read_loop() {
     char buffer[4096];
     std::string pending;
@@ -375,6 +385,8 @@ bool BackendCommunicator::read_loop() {
                 if (parse_telemetry(json_str) && !got_telemetry) {
                     got_telemetry = true;
                     std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+                    status_ = BackendStatus::Running;
+                    restart_deadline_ = {};
                     if (!startup_done_) {
                         startup_ok_ = true;
                         startup_done_ = true;
@@ -567,17 +579,27 @@ void BackendCommunicator::worker_loop() {
 
             if (consecutive_failures >= kMaxConsecutiveFailures) {
                 std::cerr << "Backend restart limit reached; giving up on automatic restart" << std::endl;
+                std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+                if (!stop_requested_) {
+                    status_ = BackendStatus::PermanentlyFailed;
+                }
                 return;
             }
 
             const int delay_ms = std::min(1000 * (1 << std::min(consecutive_failures, 4)), kMaxBackoffMs);
             ++consecutive_failures;
+            const auto restart_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms);
+            {
+                std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+                status_ = BackendStatus::Restarting;
+                restart_deadline_ = restart_deadline;
+            }
             std::cerr << "Backend terminated unexpectedly, restarting in " << delay_ms << " ms (attempt "
                       << consecutive_failures << "/" << kMaxConsecutiveFailures << ")" << std::endl;
 
             std::unique_lock<std::mutex> lock(lifecycle_mutex_);
-            lifecycle_cv_.wait_for(lock, std::chrono::milliseconds(delay_ms),
-                                   [this]() { return stop_requested_.load(); });
+            lifecycle_cv_.wait_until(lock, restart_deadline,
+                                     [this]() { return stop_requested_.load(); });
             if (stop_requested_.load()) {
                 return;
             }
@@ -592,17 +614,27 @@ void BackendCommunicator::worker_loop() {
         reset_telemetry();
         if (consecutive_failures >= kMaxConsecutiveFailures) {
             std::cerr << "Backend restart limit reached; giving up on automatic restart" << std::endl;
+            std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+            if (!stop_requested_) {
+                status_ = BackendStatus::PermanentlyFailed;
+            }
             return;
         }
 
         const int delay_ms = std::min(1000 * (1 << std::min(consecutive_failures, 4)), kMaxBackoffMs);
         ++consecutive_failures;
+        const auto restart_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms);
+        {
+            std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+            status_ = BackendStatus::Restarting;
+            restart_deadline_ = restart_deadline;
+        }
         std::cerr << "Backend launch failed, retrying in " << delay_ms << " ms (attempt "
                   << consecutive_failures << "/" << kMaxConsecutiveFailures << ")" << std::endl;
 
         std::unique_lock<std::mutex> lock(lifecycle_mutex_);
-        lifecycle_cv_.wait_for(lock, std::chrono::milliseconds(delay_ms),
-                               [this]() { return stop_requested_.load(); });
+        lifecycle_cv_.wait_until(lock, restart_deadline,
+                                 [this]() { return stop_requested_.load(); });
         if (stop_requested_.load()) {
             return;
         }

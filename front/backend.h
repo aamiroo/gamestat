@@ -9,6 +9,7 @@
 #include <variant>
 #include <optional>
 #include <csignal>
+#include <chrono>
 #include "nlohmann/json.hpp"
 
 // JSON telemetry data structures and backend communicator
@@ -98,6 +99,17 @@ struct TelemetryData {
     double last_update{0.0};  // timestamp of last successful update
 };
 
+enum class BackendStatus {
+    Running,
+    Restarting,
+    PermanentlyFailed
+};
+
+struct BackendStatusSnapshot {
+    BackendStatus status = BackendStatus::Running;
+    std::chrono::steady_clock::time_point restart_deadline{};
+};
+
 // ----- Backend Communication Class -----
 
 // Handles communication with the Python backend process via pipe,
@@ -125,9 +137,12 @@ public:
     // Check if any data is available
     bool is_available() const;
 
+    // Get backend recovery status (thread-safe)
+    BackendStatusSnapshot get_status() const;
+
 private:
     // Serializes backend process and thread lifecycle operations.
-    std::mutex lifecycle_mutex_;
+    mutable std::mutex lifecycle_mutex_;
     std::condition_variable lifecycle_cv_;
 
     // Internal data structures
@@ -137,6 +152,8 @@ private:
     bool thread_active_{false};
     bool startup_done_{false};
     bool startup_ok_{false};
+    BackendStatus status_ = BackendStatus::Running;
+    std::chrono::steady_clock::time_point restart_deadline_{};
     std::thread worker_thread_;
     int pipe_fds_[2];  // [0] read, [1] write - used for child process output
     pid_t backend_process_{0};  // PID of the backend process

@@ -103,6 +103,12 @@ private:
     bool load_logo_texture();
     void destroy_logo_texture();
 
+    // FPS history for the bar chart below the logo
+    static constexpr int kFpsHistoryCount = 30;
+    static constexpr double kFpsSampleInterval = 1.0;
+    std::vector<float> fps_history_;
+    double last_fps_sample_time_ = 0.0;
+
     // Setup ImGui style and bindings
     void setup_imgui_style();
 

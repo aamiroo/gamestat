@@ -272,6 +272,8 @@ bool Overlay::init(int width, int height, const char* title) {
     setup_imgui_style();
     metrics_.init();
     load_logo_texture();
+    fps_history_.assign(kFpsHistoryCount, -1.0f);
+    last_fps_sample_time_ = 0.0;
 
     return true;
 }
@@ -1105,6 +1107,19 @@ bool Overlay::run(BackendCommunicator& communicator) {
         metrics_.update(telemetry, age);
         const BackendStatusSnapshot backend_status = communicator.get_status();
 
+        const double now = glfwGetTime();
+        if (now - last_fps_sample_time_ >= kFpsSampleInterval) {
+            float sample = -1.0f;
+            if (telemetry.fps.available && telemetry.fps.fps.has_value() && telemetry.fps.fps.value() >= 0.0f) {
+                sample = telemetry.fps.fps.value();
+            }
+            fps_history_.push_back(sample);
+            if (static_cast<int>(fps_history_.size()) > kFpsHistoryCount) {
+                fps_history_.erase(fps_history_.begin());
+            }
+            last_fps_sample_time_ = now;
+        }
+
         ImVec2 fb_size = framebuffer_size();
 
         // The ImGui window fills the (small) overlay window; the overlay window is resized
@@ -1130,14 +1145,19 @@ bool Overlay::run(BackendCommunicator& communicator) {
             : 0.0f;
         const float logo_gap = (logo_h > 0.0f) ? 6.0f : 0.0f;
         const ImVec2 content_origin = ImGui::GetCursorScreenPos();
+
+        const bool show_fps_chart = (logo_h > 0.0f) && telemetry.config.fps;
+        const float chart_gap = show_fps_chart ? 4.0f : 0.0f;
+        const float left_col_w = (logo_h > 0.0f) ? logo_w : 0.0f;
+
         if (logo_h > 0.0f) {
             ImGui::GetWindowDrawList()->AddImage((ImTextureID)(uintptr_t)logo_texture_id_,
                                                  content_origin,
                                                  ImVec2(content_origin.x + logo_w, content_origin.y + logo_h));
-            ImGui::SetCursorScreenPos(ImVec2(content_origin.x + logo_w + logo_gap, content_origin.y));
+            ImGui::SetCursorScreenPos(ImVec2(content_origin.x + left_col_w + logo_gap, content_origin.y));
         }
 
-        const float metrics_offset_x = (logo_h > 0.0f) ? (logo_w + logo_gap) : 0.0f;
+        const float metrics_offset_x = (logo_h > 0.0f) ? (left_col_w + logo_gap) : 0.0f;
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
         ImGui::BeginChild("##content_area", ImVec2(0.0f, 0.0f), 0,
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -1204,6 +1224,52 @@ bool Overlay::run(BackendCommunicator& communicator) {
 
         ImGui::EndChild();
         ImGui::PopStyleVar();
+
+        if (show_fps_chart) {
+            const float chart_x = content_origin.x;
+            const float chart_y = content_origin.y + logo_h + chart_gap;
+            float chart_h = content_size.y - (logo_h + chart_gap);
+            if (chart_h < 20.0f) chart_h = 20.0f;
+            if (left_col_w > 0.0f) {
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                dl->AddRectFilled(ImVec2(chart_x, chart_y),
+                                  ImVec2(chart_x + left_col_w, chart_y + chart_h),
+                                  IM_COL32(255, 255, 255, 8));
+
+                float ref_fps = 0.0f;
+                if (telemetry.fps.average_fps.has_value() && telemetry.fps.average_fps.value() > 0.0f) {
+                    ref_fps = telemetry.fps.average_fps.value();
+                } else {
+                    for (float v : fps_history_) {
+                        if (v > ref_fps) ref_fps = v;
+                    }
+                }
+                if (ref_fps < 1.0f) ref_fps = 1.0f;
+
+                const int count = static_cast<int>(fps_history_.size());
+                const float row_h = chart_h / static_cast<float>(kFpsHistoryCount);
+                for (int i = 0; i < count; ++i) {
+                    const int idx = count - 1 - i; // newest at top
+                    const float v = fps_history_[static_cast<size_t>(idx)];
+                    if (v < 0.0f) continue;
+
+                    const float ratio = std::clamp(v / ref_fps, 0.0f, 1.0f);
+                    const float bar_w = std::fmax(1.0f, std::floor(ratio * left_col_w));
+                    const float y0 = chart_y + static_cast<float>(i) * row_h;
+                    const float y1 = y0 + std::fmax(1.0f, std::floor(row_h - 1.0f));
+
+                    ImU32 color = IM_COL32(210, 70, 70, 210);
+                    if (ratio >= 0.85f) {
+                        color = IM_COL32(80, 200, 120, 210);
+                    } else if (ratio >= 0.60f) {
+                        color = IM_COL32(230, 190, 60, 210);
+                    }
+
+                    dl->AddRectFilled(ImVec2(chart_x, y0), ImVec2(chart_x + bar_w, y1), color);
+                }
+            }
+            content_size.y = std::fmax(content_size.y, logo_h + chart_gap + chart_h);
+        }
 
         if (logo_h > 0.0f) {
             content_size.x = metrics_offset_x + content_size.x;

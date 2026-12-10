@@ -370,6 +370,7 @@ CONFIGURE_LOG="$CAPTURED_OUTPUT"
 run_quiet cmake --build "$FRAME_BUILD" --parallel "$JOBS"
 [[ -f "$FRAME_BUILD/libgamestat_event.so" ]] || die "Frame capture core was not built"
 
+INSTALL_LIB_DIR="$(dirname -- "$DATA_HOME")/lib"
 LIB_ABS=""
 if [[ -f "$FRAME_BUILD/libgamestat_vulkan_layer.so" ]]; then
     run_quiet cmake --install "$FRAME_BUILD"
@@ -381,8 +382,12 @@ lib = json.load(open(m))["layer"]["library_path"]
 print(os.path.realpath(os.path.join(os.path.dirname(m), lib)))' "$MANIFEST_FILE"
     LIB_ABS="$CAPTURED_OUTPUT"
     [[ -f "$LIB_ABS" ]] || die "Manifest points to a missing library: $LIB_ABS"
+    [[ -f "$INSTALL_LIB_DIR/libgamestat_event.so" ]] || die "Frame capture event library was not installed: $INSTALL_LIB_DIR/libgamestat_event.so"
     if have_cmd ldd && ldd "$LIB_ABS" 2>/dev/null | grep -q 'not found'; then
         die "Vulkan layer has unresolved libraries: $LIB_ABS"
+    fi
+    if have_cmd ldd && ldd "$INSTALL_LIB_DIR/libgamestat_event.so" 2>/dev/null | grep -q 'not found'; then
+        die "Frame capture event library has unresolved dependencies: $INSTALL_LIB_DIR/libgamestat_event.so"
     fi
 else
     print_warning "Vulkan layer not built (Vulkan games get no FPS)"
@@ -424,6 +429,20 @@ start_step "Verifying installation"
 for file in "$FRONTEND_BIN" "$VENV_PYTHON" "$LAUNCHER" "$FRAME_BUILD/libgamestat_event.so" "$USER_CONFIG"; do
     [[ -e "$file" ]] || die "Missing after install: $file"
 done
+if [[ -n "${LIB_ABS:-}" ]]; then
+    for file in "$MANIFEST_FILE" "$LIB_ABS" "$INSTALL_LIB_DIR/libgamestat_event.so"; do
+        [[ -e "$file" ]] || die "Missing after install: $file"
+    done
+    run_quiet "$VENV_PYTHON" -c 'import json, os, sys
+m = sys.argv[1]
+lib = json.load(open(m))["layer"]["library_path"]
+p = os.path.realpath(os.path.join(os.path.dirname(m), lib))
+assert os.path.isfile(p), p
+print(p)' "$MANIFEST_FILE"
+    if have_cmd ldd && ldd "$LIB_ABS" 2>/dev/null | grep -q 'not found'; then
+        die "Vulkan layer has unresolved libraries: $LIB_ABS"
+    fi
+fi
 finish_step OK
 
 # Summary

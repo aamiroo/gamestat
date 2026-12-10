@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+if [ -z "${BASH_VERSION:-}" ]; then
+    if command -v bash >/dev/null 2>&1; then
+        exec bash -- "$0" "$@"
+    elif [ -x /bin/bash ]; then
+        exec /bin/bash -- "$0" "$@"
+    fi
+    printf '%s\n' "gamestat: bash is required" >&2
+    exit 1
+fi
 # gamestat - run a game with the GameStat overlay
 #
 # Usage:
@@ -96,6 +105,27 @@ else
     else
         warn "Overlay is taking long to start; launching the game anyway. Log: $LOG"
     fi
+fi
+
+# Make GameStat shared libraries available to Steam Runtime and Proton.
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+[[ "$DATA_HOME" == /* ]] || DATA_HOME="$HOME/.local/share"
+DATA_HOME="${DATA_HOME%/}"
+GAMESTAT_LIB_DIR="$(dirname -- "$DATA_HOME")/lib"
+GAMESTAT_LAYER_DIR="$DATA_HOME/vulkan/implicit_layer.d"
+
+if [[ -d "$GAMESTAT_LIB_DIR" && -f "$GAMESTAT_LIB_DIR/libgamestat_event.so" ]]; then
+    case ":${LD_LIBRARY_PATH:-}:" in
+        *":$GAMESTAT_LIB_DIR:"*) ;;
+        *) export LD_LIBRARY_PATH="$GAMESTAT_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+    esac
+fi
+
+if [[ -f "$GAMESTAT_LAYER_DIR/VkLayer_GAMestat_frame_capture.json" ]]; then
+    case ":${VK_ADD_IMPLICIT_LAYER_PATH:-}:" in
+        *":$GAMESTAT_LAYER_DIR:"*) ;;
+        *) export VK_ADD_IMPLICIT_LAYER_PATH="$GAMESTAT_LAYER_DIR${VK_ADD_IMPLICIT_LAYER_PATH:+:$VK_ADD_IMPLICIT_LAYER_PATH}" ;;
+    esac
 fi
 
 export GAMESTAT_VULKAN_CAPTURE=1

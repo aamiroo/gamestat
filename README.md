@@ -1,4 +1,8 @@
-# GameStat
+<div align="center">
+  <img src="gamestat.png" alt="GameStat logo" width="400" />
+  <br />
+  <b>GameStat</b>
+</div>
 
 <p align="center">
   <strong>Linux Gaming Performance Monitor</strong>

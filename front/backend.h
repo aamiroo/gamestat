@@ -126,19 +126,37 @@ public:
     bool is_available() const;
 
 private:
+    // Serializes backend process and thread lifecycle operations.
+    std::mutex lifecycle_mutex_;
+    std::condition_variable lifecycle_cv_;
+
     // Internal data structures
     mutable std::mutex mutex_;
     TelemetryData data_;
-    std::atomic<bool> running_{false};
+    std::atomic<bool> stop_requested_{false};
+    bool thread_active_{false};
+    bool startup_done_{false};
+    bool startup_ok_{false};
     std::thread worker_thread_;
     int pipe_fds_[2];  // [0] read, [1] write - used for child process output
     pid_t backend_process_{0};  // PID of the backend process
+
+    // Pipe and process lifecycle helpers
+    bool create_pipe();
+    void close_pipe_read();
+    void close_pipe_write();
+    void close_pipe();
+    void reset_telemetry();
+    void terminate_backend();
+    void reap_backend();
+    bool is_stop_requested() const;
 
     // Start the Python backend process
     bool launch_backend();
 
     // Read and parse telemetry from the process output
-    void read_loop();
+    bool read_loop();
+    void worker_loop();
 
     // Parse a single JSON telemetry block from output buffer
     bool parse_telemetry(const std::string& json_str);

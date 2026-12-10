@@ -10,6 +10,7 @@
 #include <csignal>
 #include <climits>
 #include <cstdlib>
+#include <algorithm>
 #include <string>
 #include <sys/prctl.h>
 #include <sys/wait.h>
@@ -42,24 +43,10 @@ std::string project_root() {
 
 }  // namespace
 
-// Constructor - initializes pipe FDs and sets non-blocking mode
+// Constructor - initializes pipe FDs
 BackendCommunicator::BackendCommunicator() {
     pipe_fds_[0] = -1;
     pipe_fds_[1] = -1;
-    if (pipe(pipe_fds_) != 0) {
-        perror("Failed to create pipe");
-        pipe_fds_[0] = -1;
-        pipe_fds_[1] = -1;
-        return;
-    }
-    int flags = fcntl(pipe_fds_[0], F_GETFL, 0);
-    if (flags >= 0) {
-        fcntl(pipe_fds_[0], F_SETFL, flags | O_NONBLOCK);
-    }
-    flags = fcntl(pipe_fds_[1], F_GETFL, 0);
-    if (flags >= 0) {
-        fcntl(pipe_fds_[1], F_SETFL, flags | O_NONBLOCK);
-    }
     backend_process_ = 0;
 }
 
@@ -67,66 +54,8 @@ BackendCommunicator::~BackendCommunicator() {
     stop();
 }
 
-// Start - launches the backend process and starts the read thread
-bool BackendCommunicator::start() {
-    if (worker_thread_.joinable()) {
-        return true;
-    }
-    if (pipe_fds_[0] < 0) {
-        std::cerr << "Backend pipe is not available" << std::endl;
-        return false;
-    }
-
-    running_ = true;
-    if (!launch_backend()) {
-        std::cerr << "Failed to launch backend" << std::endl;
-        running_ = false;
-        return false;
-    }
-    std::cerr << "Backend launched, process ID: " << backend_process_ << std::endl;
-
-    worker_thread_ = std::thread(&BackendCommunicator::read_loop, this);
-
-    // Wait briefly for first telemetry, but do not fail on slow startup.
-    // Return false only when the backend exits before becoming ready.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (has_new_data()) {
-            return true;
-        }
-
-        if (backend_process_ > 0) {
-            int status = 0;
-            pid_t result = waitpid(backend_process_, &status, WNOHANG);
-            if (result == backend_process_) {
-                std::cerr << "Backend exited before sending telemetry (status " << status << ")" << std::endl;
-                backend_process_ = 0;
-                stop();
-                return false;
-            }
-            if (result < 0 && errno != EINTR) {
-                std::cerr << "Failed to check backend process status" << std::endl;
-                stop();
-                return false;
-            }
-        }
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-
-    if (!has_new_data()) {
-        std::cerr << "Backend started, waiting for first telemetry..." << std::endl;
-    }
-    return true;
-}
-
-void BackendCommunicator::stop() {
-    running_ = false;
-
-    if (worker_thread_.joinable()) {
-        worker_thread_.join();
-    }
-
+bool BackendCommunicator::create_pipe() {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
     if (pipe_fds_[0] >= 0) {
         close(pipe_fds_[0]);
         pipe_fds_[0] = -1;
@@ -136,35 +65,234 @@ void BackendCommunicator::stop() {
         pipe_fds_[1] = -1;
     }
 
-    if (backend_process_ > 0) {
-        ::kill(backend_process_, SIGTERM);
+    int fds[2] = {-1, -1};
+    if (pipe(fds) != 0) {
+        perror("Failed to create pipe");
+        return false;
+    }
 
-        // Give the backend a moment to exit cleanly, then force it if needed.
-        bool exited = false;
-        for (int i = 0; i < 20; ++i) {
-            int status = 0;
-            pid_t result = waitpid(backend_process_, &status, WNOHANG);
-            if (result == backend_process_) {
-                exited = true;
-                break;
-            }
-            if (result < 0 && errno == EINTR) {
-                continue;
-            }
-            if (result < 0) {
-                exited = true;
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    int flags = fcntl(fds[0], F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(fds[0], F_SETFL, flags | O_NONBLOCK);
+    }
+    flags = fcntl(fds[1], F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(fds[1], F_SETFL, flags | O_NONBLOCK);
+    }
+
+    pipe_fds_[0] = fds[0];
+    pipe_fds_[1] = fds[1];
+    return true;
+}
+
+void BackendCommunicator::close_pipe_read() {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (pipe_fds_[0] >= 0) {
+        close(pipe_fds_[0]);
+        pipe_fds_[0] = -1;
+    }
+}
+
+void BackendCommunicator::close_pipe_write() {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (pipe_fds_[1] >= 0) {
+        close(pipe_fds_[1]);
+        pipe_fds_[1] = -1;
+    }
+}
+
+void BackendCommunicator::close_pipe() {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (pipe_fds_[0] >= 0) {
+        close(pipe_fds_[0]);
+        pipe_fds_[0] = -1;
+    }
+    if (pipe_fds_[1] >= 0) {
+        close(pipe_fds_[1]);
+        pipe_fds_[1] = -1;
+    }
+}
+
+void BackendCommunicator::reset_telemetry() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    data_ = TelemetryData{};
+}
+
+bool BackendCommunicator::is_stop_requested() const {
+    return stop_requested_.load();
+}
+
+void BackendCommunicator::reap_backend() {
+    pid_t pid = 0;
+    {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+        pid = backend_process_;
+    }
+    if (pid <= 0) {
+        return;
+    }
+
+    int status = 0;
+    while (true) {
+        pid_t result = waitpid(pid, &status, 0);
+        if (result == pid) {
+            break;
         }
-
-        if (!exited) {
-            ::kill(backend_process_, SIGKILL);
-            while (waitpid(backend_process_, nullptr, 0) < 0 && errno == EINTR) {
-            }
+        if (result < 0 && errno == EINTR) {
+            continue;
         }
+        break;
+    }
 
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (backend_process_ == pid) {
         backend_process_ = 0;
+    }
+}
+
+void BackendCommunicator::terminate_backend() {
+    pid_t pid = 0;
+    {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+        pid = backend_process_;
+    }
+    if (pid <= 0) {
+        return;
+    }
+
+    ::kill(pid, SIGTERM);
+
+    bool exited = false;
+    for (int i = 0; i < 20; ++i) {
+        int status = 0;
+        pid_t result = waitpid(pid, &status, WNOHANG);
+        if (result == pid) {
+            exited = true;
+            break;
+        }
+        if (result < 0 && errno == EINTR) {
+            continue;
+        }
+        if (result < 0) {
+            exited = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    if (!exited) {
+        ::kill(pid, SIGKILL);
+        while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (backend_process_ == pid) {
+        backend_process_ = 0;
+    }
+}
+
+// Start - launches the backend process and starts the read thread
+bool BackendCommunicator::start() {
+    std::thread failed_worker;
+    {
+        std::unique_lock<std::mutex> lock(lifecycle_mutex_);
+        if (thread_active_) {
+            return true;
+        }
+        if (worker_thread_.joinable()) {
+            // Previous worker exited (for example after restart limit was reached); join it before starting a new one.
+            std::thread old = std::move(worker_thread_);
+            lock.unlock();
+            old.join();
+            lock.lock();
+        }
+
+        stop_requested_ = false;
+        startup_done_ = false;
+        startup_ok_ = false;
+        thread_active_ = true;
+
+        worker_thread_ = std::thread(&BackendCommunicator::worker_loop, this);
+
+        // Wait briefly for first telemetry, but do not fail on slow startup.
+        // Return false only when the backend exits before becoming ready.
+        lifecycle_cv_.wait_for(lock, std::chrono::seconds(2), [this]() { return startup_done_; });
+        const bool done = startup_done_;
+        const bool ok = startup_ok_;
+
+        if (done && !ok) {
+            stop_requested_ = true;
+            lifecycle_cv_.notify_all();
+            if (worker_thread_.joinable()) {
+                failed_worker = std::move(worker_thread_);
+            }
+            thread_active_ = false;
+        } else {
+            if (!done) {
+                std::cerr << "Backend started, waiting for first telemetry..." << std::endl;
+            }
+            return true;
+        }
+    }
+
+    close_pipe_read();
+    {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+        if (backend_process_ > 0) {
+            ::kill(backend_process_, SIGTERM);
+        }
+    }
+
+    if (failed_worker.joinable()) {
+        failed_worker.join();
+    }
+
+    terminate_backend();
+    close_pipe();
+
+    {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+        stop_requested_ = false;
+        startup_done_ = false;
+        startup_ok_ = false;
+    }
+    return false;
+}
+
+void BackendCommunicator::stop() {
+    std::thread worker;
+    pid_t pid = 0;
+
+    {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+        stop_requested_ = true;
+        pid = backend_process_;
+        if (worker_thread_.joinable()) {
+            worker = std::move(worker_thread_);
+        }
+        thread_active_ = false;
+    }
+    lifecycle_cv_.notify_all();
+
+    // Closing the read end unblocks the worker if it is waiting in read().
+    close_pipe_read();
+    if (pid > 0) {
+        ::kill(pid, SIGTERM);
+    }
+
+    if (worker.joinable()) {
+        worker.join();
+    }
+
+    terminate_backend();
+    close_pipe();
+
+    {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+        stop_requested_ = false;
+        startup_done_ = false;
+        startup_ok_ = false;
     }
 }
 
@@ -191,12 +319,22 @@ bool BackendCommunicator::is_available() const {
     return data_.cpu.available || data_.ram.is_available || data_.gpu.available;
 }
 
-void BackendCommunicator::read_loop() {
+bool BackendCommunicator::read_loop() {
     char buffer[4096];
     std::string pending;
+    bool got_telemetry = false;
 
-    while (running_) {
-        ssize_t bytes_read = read(pipe_fds_[0], buffer, sizeof(buffer));
+    while (!is_stop_requested()) {
+        int read_fd = -1;
+        {
+            std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+            read_fd = pipe_fds_[0];
+        }
+        if (read_fd < 0) {
+            break;
+        }
+
+        ssize_t bytes_read = read(read_fd, buffer, sizeof(buffer));
 
         if (bytes_read > 0) {
             pending.append(buffer, static_cast<size_t>(bytes_read));
@@ -234,22 +372,32 @@ void BackendCommunicator::read_loop() {
 
                 std::string json_str = pending.substr(0, end_pos);
                 pending.erase(0, end_pos);
-                parse_telemetry(json_str);
+                if (parse_telemetry(json_str) && !got_telemetry) {
+                    got_telemetry = true;
+                    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+                    if (!startup_done_) {
+                        startup_ok_ = true;
+                        startup_done_ = true;
+                    }
+                    lifecycle_cv_.notify_all();
+                }
             }
         } else if (bytes_read == 0) {
-            running_ = false;
+            // EOF: backend closed its stdout (normal shutdown or crash).
             break;
         } else if (errno == EINTR) {
             continue;
         } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         } else if (errno == EBADF) {
+            // Pipe was closed (likely during shutdown).
             break;
         } else {
-            running_ = false;
             break;
         }
     }
+
+    return got_telemetry;
 }
 
 bool BackendCommunicator::launch_backend() {
@@ -266,24 +414,39 @@ bool BackendCommunicator::launch_backend() {
     if (!path_exists(python)) python = root + "/.venv/bin/python";
     if (!path_exists(python)) python = "python3";
 
+    int read_fd = -1;
+    int write_fd = -1;
+    {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+        if (stop_requested_) {
+            return false;
+        }
+        read_fd = pipe_fds_[0];
+        write_fd = pipe_fds_[1];
+    }
+    if (read_fd < 0 || write_fd < 0) {
+        std::cerr << "Backend pipe is not available" << std::endl;
+        return false;
+    }
+
     const pid_t parent_pid = getpid();
-    backend_process_ = fork();
-    if (backend_process_ < 0) {
+    pid_t child = fork();
+    if (child < 0) {
         perror("Failed to fork");
         return false;
     }
-    if (backend_process_ == 0) {
+    if (child == 0) {
         // Die together with the overlay: otherwise a crashed overlay leaves the backend
         // running and holding the capture socket.
         prctl(PR_SET_PDEATHSIG, SIGTERM);
         if (getppid() != parent_pid) _exit(1);   // parent already gone
 
-        if (dup2(pipe_fds_[1], STDOUT_FILENO) < 0) {
+        if (dup2(write_fd, STDOUT_FILENO) < 0) {
             perror("dup2 failed");
             _exit(1);
         }
-        if (pipe_fds_[0] >= 0) close(pipe_fds_[0]);
-        if (pipe_fds_[1] >= 0) close(pipe_fds_[1]);
+        if (read_fd >= 0) close(read_fd);
+        if (write_fd >= 0) close(write_fd);
         setenv("PYTHONUNBUFFERED", "1", 1);
 
         char* args[] = {
@@ -298,11 +461,152 @@ bool BackendCommunicator::launch_backend() {
         _exit(1);
     }
 
-    if (pipe_fds_[1] >= 0) {
-        close(pipe_fds_[1]);
-        pipe_fds_[1] = -1;
+    {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+        if (stop_requested_) {
+            backend_process_ = child;
+            // stop() will handle termination/reaping, but make sure the child is not left running.
+        } else {
+            backend_process_ = child;
+        }
     }
+
+    close_pipe_write();
+
+    if (is_stop_requested()) {
+        // Stop was requested around launch; terminate the newly started child.
+        ::kill(child, SIGTERM);
+        int status = 0;
+        while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+        }
+        std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+        if (backend_process_ == child) {
+            backend_process_ = 0;
+        }
+        return false;
+    }
+
     return true;
+}
+
+void BackendCommunicator::worker_loop() {
+    constexpr int kMaxConsecutiveFailures = 5;
+    constexpr int kMaxBackoffMs = 16000;
+    constexpr auto kStableUptime = std::chrono::seconds(60);
+    int consecutive_failures = 0;
+    bool initial_startup = true;
+
+    struct ActiveGuard {
+        BackendCommunicator* self;
+        ~ActiveGuard() {
+            std::lock_guard<std::mutex> lock(self->lifecycle_mutex_);
+            self->thread_active_ = false;
+            self->lifecycle_cv_.notify_all();
+        }
+    } active_guard{this};
+
+    while (!is_stop_requested()) {
+        if (!create_pipe()) {
+            if (initial_startup) {
+                std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+                startup_ok_ = false;
+                startup_done_ = true;
+                lifecycle_cv_.notify_all();
+                return;
+            }
+            // Fall through to retry handling below.
+        } else if (!launch_backend()) {
+            close_pipe();
+            if (initial_startup) {
+                std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+                startup_ok_ = false;
+                startup_done_ = true;
+                lifecycle_cv_.notify_all();
+                return;
+            }
+            // Fall through to retry handling below.
+        } else {
+            {
+                std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+                std::cerr << "Backend launched, process ID: " << backend_process_ << std::endl;
+            }
+
+            const auto launch_time = std::chrono::steady_clock::now();
+            const bool got_telemetry = read_loop();
+
+            // read_loop returned: either stop requested or backend disconnected.
+            close_pipe_read();
+
+            if (is_stop_requested()) {
+                return;
+            }
+
+            // Unexpected backend termination/disconnect: reap child and invalidate stale telemetry.
+            reap_backend();
+            close_pipe();
+            reset_telemetry();
+
+            const auto run_duration = std::chrono::steady_clock::now() - launch_time;
+            // Reset only after the backend has been stable for a full session: alive long enough
+            // and valid telemetry was received during that period.
+            if (got_telemetry && run_duration >= kStableUptime) {
+                consecutive_failures = 0;
+            }
+
+            if (initial_startup && !got_telemetry) {
+                // Preserve startup behavior: initial backend exited before sending telemetry.
+                std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+                std::cerr << "Backend exited before sending telemetry" << std::endl;
+                startup_ok_ = false;
+                startup_done_ = true;
+                lifecycle_cv_.notify_all();
+                return;
+            }
+
+            initial_startup = false;
+
+            if (consecutive_failures >= kMaxConsecutiveFailures) {
+                std::cerr << "Backend restart limit reached; giving up on automatic restart" << std::endl;
+                return;
+            }
+
+            const int delay_ms = std::min(1000 * (1 << std::min(consecutive_failures, 4)), kMaxBackoffMs);
+            ++consecutive_failures;
+            std::cerr << "Backend terminated unexpectedly, restarting in " << delay_ms << " ms (attempt "
+                      << consecutive_failures << "/" << kMaxConsecutiveFailures << ")" << std::endl;
+
+            std::unique_lock<std::mutex> lock(lifecycle_mutex_);
+            lifecycle_cv_.wait_for(lock, std::chrono::milliseconds(delay_ms),
+                                   [this]() { return stop_requested_.load(); });
+            if (stop_requested_.load()) {
+                return;
+            }
+            continue;
+        }
+
+        if (is_stop_requested()) {
+            return;
+        }
+
+        // Pipe creation or launch failed after initial startup.
+        reset_telemetry();
+        if (consecutive_failures >= kMaxConsecutiveFailures) {
+            std::cerr << "Backend restart limit reached; giving up on automatic restart" << std::endl;
+            return;
+        }
+
+        const int delay_ms = std::min(1000 * (1 << std::min(consecutive_failures, 4)), kMaxBackoffMs);
+        ++consecutive_failures;
+        std::cerr << "Backend launch failed, retrying in " << delay_ms << " ms (attempt "
+                  << consecutive_failures << "/" << kMaxConsecutiveFailures << ")" << std::endl;
+
+        std::unique_lock<std::mutex> lock(lifecycle_mutex_);
+        lifecycle_cv_.wait_for(lock, std::chrono::milliseconds(delay_ms),
+                               [this]() { return stop_requested_.load(); });
+        if (stop_requested_.load()) {
+            return;
+        }
+    }
 }
 
 bool BackendCommunicator::parse_telemetry(const std::string& json_str) {

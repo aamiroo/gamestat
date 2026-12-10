@@ -91,6 +91,18 @@ private:
     // Metrics renderer
     MetricsRenderer metrics_;
 
+    // Logo texture (loaded from gamestat.png in the project root)
+    VkSampler logo_sampler_ = VK_NULL_HANDLE;
+    VkImageView logo_image_view_ = VK_NULL_HANDLE;
+    VkImage logo_image_ = VK_NULL_HANDLE;
+    VkDeviceMemory logo_image_memory_ = VK_NULL_HANDLE;
+    VkDescriptorSet logo_texture_id_ = VK_NULL_HANDLE;
+    int logo_width_ = 0;
+    int logo_height_ = 0;
+
+    bool load_logo_texture();
+    void destroy_logo_texture();
+
     // Setup ImGui style and bindings
     void setup_imgui_style();
 

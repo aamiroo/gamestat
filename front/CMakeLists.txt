@@ -8,6 +8,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GLFW3 REQUIRED glfw3)
 find_package(Vulkan REQUIRED)
+pkg_check_modules(PNG REQUIRED libpng)
 # X11 + XShape (+ XRandr, required by GLFW native X11 header): used to make the overlay window override-redirect so it can sit above
 # fullscreen games on X11 (see x11_overlay.h). Optional: without them the overlay still
 # builds and behaves as a normal Always-on-Top window.
@@ -81,6 +82,7 @@ target_link_libraries(game_stat_overlay PRIVATE
     imgui
     Vulkan::Vulkan
     ${GLFW3_LDFLAGS}
+    ${PNG_LIBRARIES}
     m
 )
 
@@ -99,6 +101,7 @@ target_include_directories(game_stat_overlay PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/nlohmann"
     "${CMAKE_CURRENT_SOURCE_DIR}"
     ${GLFW3_INCLUDE_DIRS}
+    ${PNG_INCLUDE_DIRS}
 )
 
 # Set target properties for better performance and behavior

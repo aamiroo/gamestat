@@ -4,16 +4,23 @@
 #include <metrics.h>
 #include <x11_overlay.h>
 
+#include <png.h>
+
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <csetjmp>
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <thread>
+#include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -98,6 +105,77 @@ bool has_instance_extension(const char* name) {
     return false;
 }
 
+std::string project_root_path() {
+    const char* env = std::getenv("GAMESTAT_ROOT");
+    if (env && *env) return env;
+
+    char buf[PATH_MAX];
+    const ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+    if (n <= 0) return ".";
+    std::string path(buf, static_cast<size_t>(n));
+    for (int i = 0; i < 3; ++i) {
+        const size_t pos = path.find_last_of('/');
+        if (pos == std::string::npos) return ".";
+        path.erase(pos);
+    }
+    return path;
+}
+
+bool load_png_rgba(const std::string& path, std::vector<unsigned char>& out_pixels, int& out_w, int& out_h) {
+    FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    if (!png) {
+        std::fclose(fp);
+        return false;
+    }
+    png_infop info = png_create_info_struct(png);
+    if (!info) {
+        png_destroy_read_struct(&png, nullptr, nullptr);
+        std::fclose(fp);
+        return false;
+    }
+
+    if (setjmp(png_jmpbuf(png))) {
+        png_destroy_read_struct(&png, &info, nullptr);
+        std::fclose(fp);
+        return false;
+    }
+
+    png_init_io(png, fp);
+    png_read_info(png, info);
+
+    out_w = static_cast<int>(png_get_image_width(png, info));
+    out_h = static_cast<int>(png_get_image_height(png, info));
+    png_byte color_type = png_get_color_type(png, info);
+    png_byte bit_depth = png_get_bit_depth(png, info);
+
+    if (bit_depth == 16) png_set_strip_16(png);
+    if (color_type == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
+    if (color_type == PNG_COLOR_TYPE_GRAY && bit_depth < 8) png_set_expand_gray_1_2_4_to_8(png);
+    if (png_get_valid(png, info, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(png);
+    if (color_type == PNG_COLOR_TYPE_RGB || color_type == PNG_COLOR_TYPE_GRAY || color_type == PNG_COLOR_TYPE_PALETTE)
+        png_set_filler(png, 0xFF, PNG_FILLER_AFTER);
+    if (color_type == PNG_COLOR_TYPE_GRAY || color_type == PNG_COLOR_TYPE_GRAY_ALPHA)
+        png_set_gray_to_rgb(png);
+
+    png_read_update_info(png, info);
+
+    const size_t row_bytes = png_get_rowbytes(png, info);
+    out_pixels.assign(row_bytes * static_cast<size_t>(out_h), 0);
+    std::vector<png_bytep> rows(static_cast<size_t>(out_h));
+    for (int y = 0; y < out_h; ++y) {
+        rows[static_cast<size_t>(y)] = out_pixels.data() + static_cast<size_t>(y) * row_bytes;
+    }
+    png_read_image(png, rows.data());
+    png_read_end(png, nullptr);
+
+    png_destroy_read_struct(&png, &info, nullptr);
+    std::fclose(fp);
+    return (out_w > 0 && out_h > 0);
+}
+
 }  // namespace
 
 Overlay::Overlay() : window_(nullptr), width_(800), height_(600) {}
@@ -177,7 +255,7 @@ bool Overlay::init(int width, int height, const char* title) {
     init_info.Device = device_;
     init_info.QueueFamily = queue_family_;
     init_info.Queue = queue_;
-    init_info.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE;
+    init_info.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE + 1;
     init_info.MinImageCount = min_image_count_;
     init_info.ImageCount = static_cast<uint32_t>(swapchain_images_.size());
     init_info.PipelineInfoMain.RenderPass = render_pass_;
@@ -193,6 +271,7 @@ bool Overlay::init(int width, int height, const char* title) {
 
     setup_imgui_style();
     metrics_.init();
+    load_logo_texture();
 
     return true;
 }
@@ -201,6 +280,8 @@ void Overlay::cleanup() {
     if (device_ != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(device_);
     }
+
+    destroy_logo_texture();
 
     if (imgui_vulkan_initialized_) {
         ImGui_ImplVulkan_Shutdown();
@@ -661,6 +742,206 @@ bool Overlay::recreate_swapchain() {
     return true;
 }
 
+static uint32_t find_memory_type(VkPhysicalDevice physical_device, uint32_t type_filter, VkMemoryPropertyFlags properties) {
+    VkPhysicalDeviceMemoryProperties mem_props;
+    vkGetPhysicalDeviceMemoryProperties(physical_device, &mem_props);
+    for (uint32_t i = 0; i < mem_props.memoryTypeCount; ++i) {
+        if ((type_filter & (1u << i)) && (mem_props.memoryTypes[i].propertyFlags & properties) == properties) {
+            return i;
+        }
+    }
+    return UINT32_MAX;
+}
+
+bool Overlay::load_logo_texture() {
+    const std::string path = project_root_path() + "/gamestat.png";
+    std::vector<unsigned char> pixels;
+    int width = 0;
+    int height = 0;
+    if (!load_png_rgba(path, pixels, width, height)) {
+        std::cerr << "GameStat: could not load logo: " << path << std::endl;
+        return false;
+    }
+
+    const VkDeviceSize image_size = static_cast<VkDeviceSize>(width) * static_cast<VkDeviceSize>(height) * 4;
+
+    VkBuffer staging_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory staging_memory = VK_NULL_HANDLE;
+
+    VkBufferCreateInfo buffer_info = {};
+    buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    buffer_info.size = image_size;
+    buffer_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(device_, &buffer_info, nullptr, &staging_buffer) != VK_SUCCESS) return false;
+
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(device_, staging_buffer, &req);
+    VkMemoryAllocateInfo alloc_info = {};
+    alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    alloc_info.allocationSize = req.size;
+    alloc_info.memoryTypeIndex = find_memory_type(physical_device_, req.memoryTypeBits,
+                                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (alloc_info.memoryTypeIndex == UINT32_MAX) {
+        vkDestroyBuffer(device_, staging_buffer, nullptr);
+        return false;
+    }
+    if (vkAllocateMemory(device_, &alloc_info, nullptr, &staging_memory) != VK_SUCCESS) {
+        vkDestroyBuffer(device_, staging_buffer, nullptr);
+        return false;
+    }
+    vkBindBufferMemory(device_, staging_buffer, staging_memory, 0);
+
+    void* mapped = nullptr;
+    vkMapMemory(device_, staging_memory, 0, image_size, 0, &mapped);
+    std::memcpy(mapped, pixels.data(), static_cast<size_t>(image_size));
+    vkUnmapMemory(device_, staging_memory);
+
+    VkImageCreateInfo image_info = {};
+    image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    image_info.imageType = VK_IMAGE_TYPE_2D;
+    image_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+    image_info.extent.width = static_cast<uint32_t>(width);
+    image_info.extent.height = static_cast<uint32_t>(height);
+    image_info.extent.depth = 1;
+    image_info.mipLevels = 1;
+    image_info.arrayLayers = 1;
+    image_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(device_, &image_info, nullptr, &logo_image_) != VK_SUCCESS) {
+        vkDestroyBuffer(device_, staging_buffer, nullptr);
+        vkFreeMemory(device_, staging_memory, nullptr);
+        return false;
+    }
+
+    vkGetImageMemoryRequirements(device_, logo_image_, &req);
+    alloc_info.allocationSize = req.size;
+    alloc_info.memoryTypeIndex = find_memory_type(physical_device_, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (alloc_info.memoryTypeIndex == UINT32_MAX ||
+        vkAllocateMemory(device_, &alloc_info, nullptr, &logo_image_memory_) != VK_SUCCESS) {
+        vkDestroyImage(device_, logo_image_, nullptr);
+        logo_image_ = VK_NULL_HANDLE;
+        vkDestroyBuffer(device_, staging_buffer, nullptr);
+        vkFreeMemory(device_, staging_memory, nullptr);
+        return false;
+    }
+    vkBindImageMemory(device_, logo_image_, logo_image_memory_, 0);
+
+    VkCommandBufferAllocateInfo cmd_alloc = {};
+    cmd_alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cmd_alloc.commandPool = command_pool_;
+    cmd_alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cmd_alloc.commandBufferCount = 1;
+
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(device_, &cmd_alloc, &cmd) != VK_SUCCESS) {
+        vkDestroyBuffer(device_, staging_buffer, nullptr);
+        vkFreeMemory(device_, staging_memory, nullptr);
+        return false;
+    }
+
+    VkCommandBufferBeginInfo begin_info = {};
+    begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &begin_info);
+
+    VkImageMemoryBarrier barrier = {};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = logo_image_;
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.layerCount = 1;
+    barrier.srcAccessMask = 0;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, nullptr, 0, nullptr, 1, &barrier);
+
+    VkBufferImageCopy region = {};
+    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.imageSubresource.layerCount = 1;
+    region.imageExtent = {static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1};
+    vkCmdCopyBufferToImage(cmd, staging_buffer, logo_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                         0, nullptr, 0, nullptr, 1, &barrier);
+
+    vkEndCommandBuffer(cmd);
+
+    VkSubmitInfo submit = {};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &cmd;
+    vkQueueSubmit(queue_, 1, &submit, VK_NULL_HANDLE);
+    vkQueueWaitIdle(queue_);
+
+    vkFreeCommandBuffers(device_, command_pool_, 1, &cmd);
+    vkDestroyBuffer(device_, staging_buffer, nullptr);
+    vkFreeMemory(device_, staging_memory, nullptr);
+
+    VkImageViewCreateInfo view_info = {};
+    view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    view_info.image = logo_image_;
+    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+    view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    view_info.subresourceRange.levelCount = 1;
+    view_info.subresourceRange.layerCount = 1;
+    if (vkCreateImageView(device_, &view_info, nullptr, &logo_image_view_) != VK_SUCCESS) return false;
+
+    VkSamplerCreateInfo sampler_info = {};
+    sampler_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    sampler_info.magFilter = VK_FILTER_LINEAR;
+    sampler_info.minFilter = VK_FILTER_LINEAR;
+    sampler_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    sampler_info.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sampler_info.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sampler_info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sampler_info.maxLod = 1.0f;
+    if (vkCreateSampler(device_, &sampler_info, nullptr, &logo_sampler_) != VK_SUCCESS) return false;
+
+    logo_texture_id_ = ImGui_ImplVulkan_AddTexture(logo_sampler_, logo_image_view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    logo_width_ = width;
+    logo_height_ = height;
+    return logo_texture_id_ != VK_NULL_HANDLE;
+}
+
+void Overlay::destroy_logo_texture() {
+    if (imgui_vulkan_initialized_ && logo_texture_id_ != VK_NULL_HANDLE) {
+        ImGui_ImplVulkan_RemoveTexture(logo_texture_id_);
+        logo_texture_id_ = VK_NULL_HANDLE;
+    }
+    if (device_ == VK_NULL_HANDLE) return;
+    if (logo_sampler_ != VK_NULL_HANDLE) {
+        vkDestroySampler(device_, logo_sampler_, nullptr);
+        logo_sampler_ = VK_NULL_HANDLE;
+    }
+    if (logo_image_view_ != VK_NULL_HANDLE) {
+        vkDestroyImageView(device_, logo_image_view_, nullptr);
+        logo_image_view_ = VK_NULL_HANDLE;
+    }
+    if (logo_image_ != VK_NULL_HANDLE) {
+        vkDestroyImage(device_, logo_image_, nullptr);
+        logo_image_ = VK_NULL_HANDLE;
+    }
+    if (logo_image_memory_ != VK_NULL_HANDLE) {
+        vkFreeMemory(device_, logo_image_memory_, nullptr);
+        logo_image_memory_ = VK_NULL_HANDLE;
+    }
+    logo_width_ = 0;
+    logo_height_ = 0;
+}
+
 void Overlay::setup_imgui_style() {
     ImGuiIO& io = ImGui::GetIO();
     ImGuiStyle& style = ImGui::GetStyle();
@@ -843,6 +1124,24 @@ bool Overlay::run(BackendCommunicator& communicator) {
         ImGui::Begin("GameStat Overlay", nullptr, window_flags);
 
         ImVec2 content_size = ImVec2(0.0f, 0.0f);
+        const float logo_h = (logo_texture_id_ != VK_NULL_HANDLE && logo_height_ > 0) ? 30.0f : 0.0f;
+        const float logo_w = (logo_h > 0.0f)
+            ? logo_h * (static_cast<float>(logo_width_) / static_cast<float>(logo_height_))
+            : 0.0f;
+        const float logo_gap = (logo_h > 0.0f) ? 6.0f : 0.0f;
+        const ImVec2 content_origin = ImGui::GetCursorScreenPos();
+        if (logo_h > 0.0f) {
+            ImGui::GetWindowDrawList()->AddImage((ImTextureID)(uintptr_t)logo_texture_id_,
+                                                 content_origin,
+                                                 ImVec2(content_origin.x + logo_w, content_origin.y + logo_h));
+            ImGui::SetCursorScreenPos(ImVec2(content_origin.x + logo_w + logo_gap, content_origin.y));
+        }
+
+        const float metrics_offset_x = (logo_h > 0.0f) ? (logo_w + logo_gap) : 0.0f;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::BeginChild("##content_area", ImVec2(0.0f, 0.0f), 0,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+
         if (backend_status.status == BackendStatus::PermanentlyFailed) {
             const char* line1 = "BACKEND CRASHED PERMANENTLY";
             const char* line2 = "RESTART LIMIT REACHED";
@@ -853,7 +1152,7 @@ bool Overlay::run(BackendCommunicator& communicator) {
             const float line_spacing = ImGui::GetStyle().ItemSpacing.y + 2.0f;
 
             ImGui::PushStyleColor(ImGuiCol_Text, red);
-            ImGui::SetCursorPosX(ImGui::GetStyle().WindowPadding.x + (max_w - size1.x) * 0.5f);
+            ImGui::SetCursorPosX((max_w - size1.x) * 0.5f);
             ImVec2 pos1 = ImGui::GetCursorScreenPos();
             ImGui::SetCursorScreenPos(ImVec2(pos1.x + 1.0f, pos1.y));
             ImGui::TextUnformatted(line1);
@@ -861,7 +1160,7 @@ bool Overlay::run(BackendCommunicator& communicator) {
             ImGui::TextUnformatted(line1);
 
             ImGui::Dummy(ImVec2(0.0f, line_spacing));
-            ImGui::SetCursorPosX(ImGui::GetStyle().WindowPadding.x + (max_w - size2.x) * 0.5f);
+            ImGui::SetCursorPosX((max_w - size2.x) * 0.5f);
             ImVec2 pos2 = ImGui::GetCursorScreenPos();
             ImGui::SetCursorScreenPos(ImVec2(pos2.x + 1.0f, pos2.y));
             ImGui::TextUnformatted(line2);
@@ -901,6 +1200,14 @@ bool Overlay::run(BackendCommunicator& communicator) {
                 content_size.x = std::fmax(content_size.x, status_w);
                 content_size.y = bottom;
             }
+        }
+
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+
+        if (logo_h > 0.0f) {
+            content_size.x = metrics_offset_x + content_size.x;
+            content_size.y = std::fmax(content_size.y, logo_h);
         }
 
         const ImVec2 pad = ImGui::GetStyle().WindowPadding;

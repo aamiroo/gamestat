@@ -369,6 +369,7 @@ gpu-clock=true
 gpu-mem-ctrl=true
 vram=true
 fps=true
+fps-history=true
 position=top-left
 ```
 

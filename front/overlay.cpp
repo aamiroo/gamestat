@@ -1146,7 +1146,7 @@ bool Overlay::run(BackendCommunicator& communicator) {
         const float logo_gap = (logo_h > 0.0f) ? 6.0f : 0.0f;
         const ImVec2 content_origin = ImGui::GetCursorScreenPos();
 
-        const bool show_fps_chart = (logo_h > 0.0f) && telemetry.config.fps;
+        const bool show_fps_chart = (logo_h > 0.0f) && telemetry.config.fps_history;
         const float chart_gap = show_fps_chart ? 4.0f : 0.0f;
         const float left_col_w = (logo_h > 0.0f) ? logo_w : 0.0f;
 

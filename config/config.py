@@ -14,6 +14,7 @@ DEFAULTS = {
     "gpu-mem-ctrl": True,
     "vram": True,
     "fps": True,
+    "fps-history": True,
 }
 
 POSITIONS = ("top-left", "top-right", "bottom-right", "bottom-left")

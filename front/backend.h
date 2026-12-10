@@ -82,6 +82,7 @@ struct DisplayConfig {
     bool gpu_clock    = true;
     bool gpu_mem_ctrl = true;
     bool fps      = true;
+    bool fps_history = true;
     OverlayPosition position = OverlayPosition::TopLeft;
 };
 

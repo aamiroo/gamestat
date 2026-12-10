@@ -38,6 +38,9 @@ vram=true
 # FPS block (FPS, AVG, 1%L, 0.1%L)
 fps=true
 
+# FPS history graph below the logo
+fps-history=true
+
 # Screen corner for the overlay: top-left, top-right, bottom-right or bottom-left
 # (anything else falls back to top-left)
 position=top-left

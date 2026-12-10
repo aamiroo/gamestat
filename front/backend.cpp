@@ -770,6 +770,7 @@ bool BackendCommunicator::parse_telemetry(const std::string& json_str) {
                     {"cpu-temp", &cfg.cpu_temp}, {"cpu-use", &cfg.cpu_use}, {"ram-use", &cfg.ram_use},
                     {"gpu-temp", &cfg.gpu_temp}, {"gpu-use", &cfg.gpu_use}, {"vram", &cfg.vram},
                     {"fps", &cfg.fps},
+                    {"fps-history", &cfg.fps_history},
                     {"gpu-power", &cfg.gpu_power}, {"gpu-clock", &cfg.gpu_clock},
                     {"gpu-mem-ctrl", &cfg.gpu_mem_ctrl},
                 };

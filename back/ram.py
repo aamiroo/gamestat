@@ -9,13 +9,13 @@ def ram_info ():
             None: If an error occurs.
 """
     try:
-        memoy = psutil.virtual_memory()
+        memory = psutil.virtual_memory()
     
         return{
-            "total" : round(memoy.total / (1024 ** 3), 2),
-            "used" : round(memoy.used / (1024 ** 3) , 2),
-            "available" : round(memoy.available / (1024 ** 3) , 2),
-            "percent" : memoy.percent
+            "total" : round(memory.total / (1024 ** 3), 2),
+            "used" : round(memory.used / (1024 ** 3) , 2),
+            "available" : round(memory.available / (1024 ** 3) , 2),
+            "percent" : memory.percent
         }
     except (OSError , ValueError , RuntimeError) as error:
         print(f"[RAM INFORMATION ERROR] {error}", file=sys.stderr)

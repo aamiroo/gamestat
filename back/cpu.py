@@ -41,7 +41,7 @@ def cpu_usage():
         Returns:
         float: CPU usage percentage (0-100)."""
     try:
-        return psutil.cpu_percent(interval=1)
+        return psutil.cpu_percent(interval=None)
     except (OSError , ValueError) as error:
         print(f"[CPU USAGE ERROR] {error}")
         return None

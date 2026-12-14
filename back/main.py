@@ -46,12 +46,12 @@ if __name__ == "__main__":
     gpu_handle= gpu.init_gpu()
     
     try:
+        cpu.cpu_usage()  # prime CPU usage baseline
         while True:
+            time.sleep(1)
 
             info = sys_info(gpu_handle)
 
             print(json.dumps(info, indent=4))
-            # Wait 1 second before next reading
-            time.sleep(1)
     finally:
         gpu.pynvml.nvmlShutdown()

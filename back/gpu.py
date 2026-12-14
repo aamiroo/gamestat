@@ -1,4 +1,5 @@
 import pynvml
+import sys
 # GPU metrics module - reads NVIDIA GPU info via pynvml
 
 def init_gpu ():
@@ -9,7 +10,7 @@ def init_gpu ():
         return handle
     
     except pynvml.NVMLError as error:
-        print(f"[GPU INIT ERROR] {error}")
+        print(f"[GPU INIT ERROR] {error}", file=sys.stderr)
         return None
 
 
@@ -21,7 +22,7 @@ def gpu_temp(handle):
             pynvml.NVML_TEMPERATURE_GPU
         )
     except pynvml.NVMLError as error:
-        print(f"[GPU TEMP ERROR] {error}")
+        print(f"[GPU TEMP ERROR] {error}", file=sys.stderr)
         return None
     
 def gpu_usage(handle):
@@ -31,7 +32,7 @@ def gpu_usage(handle):
 
         return utilization.gpu
     except pynvml.NVMLError as error:
-        print(f"[GPU USAGE ERROR] {error}")
+        print(f"[GPU USAGE ERROR] {error}", file=sys.stderr)
         return None
         
 def vram_info (handle):
@@ -46,7 +47,7 @@ def vram_info (handle):
             "percent" : round((memory.used / memory.total) * 100, 2)
         }
     except pynvml.NVMLError as error:
-        print(f"[GPU VRAM INFORMATION ERROR] {error}")
+        print(f"[GPU VRAM INFORMATION ERROR] {error}", file=sys.stderr)
         return None
         
 def gpu_memory_usage(handle):
@@ -57,7 +58,7 @@ def gpu_memory_usage(handle):
         return utilization.memory
     
     except pynvml.NVMLError as error:
-        print(f"[GPU MEMORY USAGE ERROR] {error}")
+        print(f"[GPU MEMORY USAGE ERROR] {error}", file=sys.stderr)
         return None
         
 def gpu_clock(handle):
@@ -68,7 +69,7 @@ def gpu_clock(handle):
             pynvml.NVML_CLOCK_GRAPHICS
         )
     except pynvml.NVMLError as error:
-        print(f"[GPU CLOCK ERROR] {error}")
+        print(f"[GPU CLOCK ERROR] {error}", file=sys.stderr)
         return None
         
 def gpu_power(handle):
@@ -79,7 +80,7 @@ def gpu_power(handle):
         return power / 1000
     
     except pynvml.NVMLError as error:
-        print(f"[GPU POWER ERROR] {error}")
+        print(f"[GPU POWER ERROR] {error}", file=sys.stderr)
         return None
         
 

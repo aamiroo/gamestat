@@ -1,4 +1,5 @@
 import psutil
+import sys
 
 def ram_info ():
 
@@ -17,7 +18,7 @@ def ram_info ():
             "percent" : memoy.percent
         }
     except (OSError , ValueError , RuntimeError) as error:
-        print (f"[RAM INFORMATION ERROR] {error}")
+        print(f"[RAM INFORMATION ERROR] {error}", file=sys.stderr)
         return None
 
 if __name__ == "__main__":

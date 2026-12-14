@@ -36,4 +36,4 @@ def test_ram_info_error(mock_virtual_memory, error, capsys):
     assert ram_info() is None
 
     captured = capsys.readouterr()
-    assert "[RAM INFORMATION ERROR]" in captured.out
+    assert "[RAM INFORMATION ERROR]" in captured.err

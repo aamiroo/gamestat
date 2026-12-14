@@ -1,5 +1,6 @@
 from pathlib import Path
 import psutil
+import sys
 
 # CPU metrics module - reads CPU temperature and usage from system files
 
@@ -31,7 +32,7 @@ def cpu_temp():
                     return temp / 1000
         return None
     except (OSError , ValueError) as error:
-        print(f"[CPU TEMP ERROR] {error}")
+        print(f"[CPU TEMP ERROR] {error}", file=sys.stderr)
         return None
 
 
@@ -43,7 +44,7 @@ def cpu_usage():
     try:
         return psutil.cpu_percent(interval=None)
     except (OSError , ValueError) as error:
-        print(f"[CPU USAGE ERROR] {error}")
+        print(f"[CPU USAGE ERROR] {error}", file=sys.stderr)
         return None
 
     

@@ -2,6 +2,8 @@ import cpu
 import ram
 import gpu
 import fps
+import advance_gpu
+
 import json
 import time
 
@@ -15,10 +17,44 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "config"))
 import config as display_config
 
+def get_gpu_metrics(gpu_selection):
+    """
+    Collect metrics from the selected GPU provider.
 
-def sys_info(gpu_handle):
+    NVIDIA metrics are collected through the existing gpu.py module.
+    Intel metrics are not implemented yet.
+    """
+
+    empty_metrics = {
+        "temp": None,
+        "usage": None,
+        "vram": None,
+        "memory_usage": None,
+        "clock": None,
+        "power": None,
+    }
+
+    if gpu_selection is None:
+        return empty_metrics
+
+    if gpu_selection.provider == "nvidia":
+        handle = gpu_selection.handle
+
+        return {
+            "temp": gpu.gpu_temp(handle),
+            "usage": gpu.gpu_usage(handle),
+            "vram": gpu.vram_info(handle),
+            "memory_usage": gpu.gpu_memory_usage(handle),
+            "clock": gpu.gpu_clock(handle),
+            "power": gpu.gpu_power(handle),
+        }
+
+    if gpu_selection.provider == "intel":
+        return empty_metrics
+
+    return empty_metrics
+def sys_info(gpu_selection):
     
-    """Collects CPU, RAM, GPU, and FPS metrics using an initialized GPU handle."""
 
     return{
 
@@ -27,31 +63,25 @@ def sys_info(gpu_handle):
                 "usage": cpu.cpu_usage()
             },
             "ram": ram.ram_info(),
-            "gpu": {
-                "temp": gpu.gpu_temp(gpu_handle),
-                "usage": gpu.gpu_usage(gpu_handle),
-                "vram": gpu.vram_info(gpu_handle),
-                "memory_usage": gpu.gpu_memory_usage(gpu_handle),
-                "clock": gpu.gpu_clock(gpu_handle),
-                "power": gpu.gpu_power(gpu_handle)
-            },
+            "gpu": get_gpu_metrics(gpu_selection),
             "fps" :fps.fps_info(),
             "config" : display_config.load_config(),
-        
-        }
+    }
     
 
 if __name__ == "__main__":
 
-    gpu_handle= gpu.init_gpu()
+    gpu_selection= None
     
     try:
+        gpu_selection= advance_gpu.select_gpu()
+        
         cpu.cpu_usage()  # prime CPU usage baseline
         while True:
             time.sleep(1)
 
-            info = sys_info(gpu_handle)
+            info = sys_info(gpu_selection)
 
             print(json.dumps(info, indent=4))
     finally:
-        gpu.pynvml.nvmlShutdown()
+        advance_gpu.shutdown_gpu(gpu_selection)

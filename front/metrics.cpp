@@ -114,6 +114,8 @@ void MetricsRenderer::render() {
     const bool cpu_ok = cpu.available;
     const bool ram_ok = ram.total > 0.0f;
     const bool gpu_ok = gpu.available;
+    auto has = [](const std::optional<float>& v) { return v.has_value(); };
+    auto val = [](const std::optional<float>& v) { return v.value_or(0.0f); };
 
     // --- Column layout, derived from the widest expected text so it never jiggles ---
     const float em  = ImGui::GetFontSize();
@@ -160,39 +162,55 @@ void MetricsRenderer::render() {
 
     // ----- GPU + VRAM -----
     begin_group(show_gpu || show_vram || cfg.gpu_clock || cfg.gpu_mem_ctrl);
-    if (show_gpu) {
-        label("GPU", kGpuColor);
-        if (cfg.gpu_use) {
-            fmt_int(a, sizeof a, gpu_ok, gpu.usage);
-            cell(x_a, a, gpu_ok ? "%" : "");
-        }
-        if (cfg.gpu_temp) {
-            fmt_int(b, sizeof b, gpu_ok && gpu.temperature > 0.0f, gpu.temperature);
-            cell(x_b, b, "°C");
-        }
-        if (cfg.gpu_power) {
-            fmt_int(c, sizeof c, gpu_ok && gpu.power > 0.0f, gpu.power);
-            cell(x_c, c, "W");
-        }
+    const bool gpu_group_visible = show_gpu || show_vram || cfg.gpu_clock || cfg.gpu_mem_ctrl;
+    if (!gpu.name.empty() && gpu_group_visible) {
+        label(gpu.name.c_str(), kGpuColor);
+        const float name_w = ImGui::CalcTextSize(gpu.name.c_str()).x;
+        if (name_w > max_x) max_x = name_w;
     }
-    if (show_vram) {
-        const bool vram_ok = gpu_ok && gpu.vram_total > 0.0f;
-        label("VRAM", kVramColor);
-        fmt_int(a, sizeof a, vram_ok, gpu.vram_usage);
-        cell(x_a, a, vram_ok ? "%" : "");
-        fmt_mem(b, sizeof b, vram_ok, gpu.vram_used, gpu.vram_total);
-        cell(x_c, b, "GB");
-    }
-    if (cfg.gpu_clock) {
-        const bool clock_ok = gpu_ok && gpu.graphics_clock > 0.0f;
-        label("CLK", kGpuColor);
-        fmt_int(a, sizeof a, clock_ok, gpu.graphics_clock);
-        cell(x_a, a, clock_ok ? "MHz" : "");
-    }
-    if (cfg.gpu_mem_ctrl) {
-        label("MCU", kVramColor);   // GPU memory controller utilization
-        fmt_int(a, sizeof a, gpu_ok, gpu.memory_controller);
-        cell(x_a, a, gpu_ok ? "%" : "");
+    if (gpu.provider == "intel" && gpu_group_visible) {
+        label("Currently using Intel integrated graphics", kUnitColor);
+        const float msg_w = ImGui::CalcTextSize("Currently using Intel integrated graphics").x;
+        if (msg_w > max_x) max_x = msg_w;
+    } else {
+        if (show_gpu) {
+            label("GPU", kGpuColor);
+            if (cfg.gpu_use) {
+                const bool ok = gpu_ok && has(gpu.usage);
+                fmt_int(a, sizeof a, ok, val(gpu.usage));
+                cell(x_a, a, ok ? "%" : "");
+            }
+            if (cfg.gpu_temp) {
+                const bool ok = gpu_ok && has(gpu.temperature);
+                fmt_int(b, sizeof b, ok, val(gpu.temperature));
+                cell(x_b, b, "°C");
+            }
+            if (cfg.gpu_power) {
+                const bool ok = gpu_ok && has(gpu.power);
+                fmt_int(c, sizeof c, ok, val(gpu.power));
+                cell(x_c, c, "W");
+            }
+        }
+        if (show_vram) {
+            const bool vram_ok = gpu_ok && has(gpu.vram_total) && has(gpu.vram_used) && has(gpu.vram_usage);
+            label("VRAM", kVramColor);
+            fmt_int(a, sizeof a, vram_ok, val(gpu.vram_usage));
+            cell(x_a, a, vram_ok ? "%" : "");
+            fmt_mem(b, sizeof b, vram_ok, val(gpu.vram_used), val(gpu.vram_total));
+            cell(x_c, b, "GB");
+        }
+        if (cfg.gpu_clock) {
+            const bool ok = gpu_ok && has(gpu.graphics_clock);
+            label("CLK", kGpuColor);
+            fmt_int(a, sizeof a, ok, val(gpu.graphics_clock));
+            cell(x_a, a, ok ? "MHz" : "");
+        }
+        if (cfg.gpu_mem_ctrl) {
+            const bool ok = gpu_ok && has(gpu.memory_controller);
+            label("MCU", kVramColor);   // GPU memory controller utilization
+            fmt_int(a, sizeof a, ok, val(gpu.memory_controller));
+            cell(x_a, a, ok ? "%" : "");
+        }
     }
 
     // ----- CPU + RAM -----

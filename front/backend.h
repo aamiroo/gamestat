@@ -40,16 +40,17 @@ struct RamTelemetry {
 
 // GPU metrics
 struct GpuTelemetry {
+    std::string provider;                    // "nvidia", "intel", or empty
     std::string name;
-    float temperature = 0.0f;       // in Celsius, 0 = unavailable
-    float usage = 0.0f;             // in percent, 0-100
-    float vram_total = 0.0f;        // in GB
-    float vram_used = 0.0f;         // in GB
-    float vram_free = 0.0f;         // in GB
-    float vram_usage = 0.0f;        // in percent, 0-100
-    float memory_controller = 0.0f; // in percent, 0-100
-    float graphics_clock = 0.0f;    // in MHz
-    float power = 0.0f;             // in Watts, 0 = unavailable
+    std::optional<float> temperature;        // in Celsius
+    std::optional<float> usage;              // in percent, 0-100
+    std::optional<float> vram_total;         // in GB
+    std::optional<float> vram_used;          // in GB
+    std::optional<float> vram_free;          // in GB
+    std::optional<float> vram_usage;         // in percent, 0-100
+    std::optional<float> memory_controller;  // in percent, 0-100
+    std::optional<float> graphics_clock;     // in MHz
+    std::optional<float> power;              // in Watts
     bool available = false;
 };
 

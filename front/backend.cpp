@@ -678,58 +678,56 @@ bool BackendCommunicator::parse_telemetry(const std::string& json_str) {
             data_.ram.is_available = true;
         }
 
-        // Parse GPU data
-        if (j.contains("gpu") && j["gpu"].is_object()) {
-            auto& gpu = j["gpu"];
+        // Parse GPU data. Rebuilt on every packet so a null / unavailable metric
+        // never keeps showing a previous value.
+        {
+            GpuTelemetry gpu;
+            if (j.contains("gpu") && j["gpu"].is_object()) {
+                auto& g = j["gpu"];
 
-            // GPU name
-            if (gpu.contains("name") && gpu["name"].is_string()) {
-                data_.gpu.name = gpu["name"].get<std::string>();
-            }
-
-            // GPU temperature
-            if (gpu.contains("temp") && gpu["temp"].is_number()) {
-                data_.gpu.temperature = static_cast<float>(gpu["temp"].get<double>());
-            }
-
-            // GPU usage
-            if (gpu.contains("usage") && gpu["usage"].is_number()) {
-                data_.gpu.usage = static_cast<float>(gpu["usage"].get<double>());
-            }
-
-            // VRAM data
-            if (gpu.contains("vram") && gpu["vram"].is_object()) {
-                auto& vram = gpu["vram"];
-                if (vram.contains("total") && vram["total"].is_number()) {
-                    data_.gpu.vram_total = static_cast<float>(vram["total"].get<double>());
+                // A gpu object in the payload means the backend reported GPU status.
+                gpu.available = true;
+                if (g.contains("available") && g["available"].is_boolean()) {
+                    gpu.available = g["available"].get<bool>();
                 }
-                if (vram.contains("used") && vram["used"].is_number()) {
-                    data_.gpu.vram_used = static_cast<float>(vram["used"].get<double>());
+
+                if (g.contains("provider") && g["provider"].is_string()) {
+                    gpu.provider = g["provider"].get<std::string>();
                 }
-                if (vram.contains("free") && vram["free"].is_number()) {
-                    data_.gpu.vram_free = static_cast<float>(vram["free"].get<double>());
+
+                if (g.contains("name") && g["name"].is_string()) {
+                    gpu.name = g["name"].get<std::string>();
                 }
-                if (vram.contains("percent") && vram["percent"].is_number()) {
-                    data_.gpu.vram_usage = static_cast<float>(vram["percent"].get<double>());
+
+                auto read = [&g](const char* key) -> std::optional<float> {
+                    if (g.contains(key) && g[key].is_number()) {
+                        return static_cast<float>(g[key].get<double>());
+                    }
+                    return std::nullopt;
+                };
+
+                gpu.temperature = read("temp");
+                gpu.usage       = read("usage");
+
+                if (g.contains("vram") && g["vram"].is_object()) {
+                    auto& vram = g["vram"];
+                    auto read_vram = [&vram](const char* key) -> std::optional<float> {
+                        if (vram.contains(key) && vram[key].is_number()) {
+                            return static_cast<float>(vram[key].get<double>());
+                        }
+                        return std::nullopt;
+                    };
+                    gpu.vram_total = read_vram("total");
+                    gpu.vram_used  = read_vram("used");
+                    gpu.vram_free  = read_vram("free");
+                    gpu.vram_usage = read_vram("percent");
                 }
-            }
 
-            // GPU memory controller utilization
-            if (gpu.contains("memory_usage") && gpu["memory_usage"].is_number()) {
-                data_.gpu.memory_controller = static_cast<float>(gpu["memory_usage"].get<double>());
+                gpu.memory_controller = read("memory_usage");
+                gpu.graphics_clock    = read("clock");
+                gpu.power             = read("power");
             }
-
-            // GPU graphics clock
-            if (gpu.contains("clock") && gpu["clock"].is_number()) {
-                data_.gpu.graphics_clock = static_cast<float>(gpu["clock"].get<double>());
-            }
-
-            // GPU power consumption
-            if (gpu.contains("power") && gpu["power"].is_number()) {
-                data_.gpu.power = static_cast<float>(gpu["power"].get<double>());
-            }
-
-            data_.gpu.available = true;
+            data_.gpu = gpu;
         }
 
         // Parse FPS data. Rebuilt on every packet so a null / unavailable metric

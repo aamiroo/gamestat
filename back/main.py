@@ -35,12 +35,20 @@ def get_gpu_metrics(gpu_selection):
     }
 
     if gpu_selection is None:
-        return empty_metrics
+        return {
+            "provider": None,
+            "name": None,
+            "available": False,
+            **empty_metrics,
+        }
 
     if gpu_selection.provider == "nvidia":
         handle = gpu_selection.handle
 
         return {
+            "provider": "nvidia",
+            "name": gpu_selection.name,
+            "available": True,
             "temp": gpu.gpu_temp(handle),
             "usage": gpu.gpu_usage(handle),
             "vram": gpu.vram_info(handle),
@@ -50,9 +58,19 @@ def get_gpu_metrics(gpu_selection):
         }
 
     if gpu_selection.provider == "intel":
-        return empty_metrics
+        return {
+            "provider": "intel",
+            "name": gpu_selection.name,
+            "available": True,
+            **empty_metrics,
+        }
 
-    return empty_metrics
+    return {
+        "provider": None,
+        "name": None,
+        "available": False,
+        **empty_metrics,
+    }
 def sys_info(gpu_selection):
     
 

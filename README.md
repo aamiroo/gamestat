@@ -38,11 +38,9 @@ The project focuses on lightweight operation, responsive updates, and extensibil
 
 - Real-time CPU temperature and utilization.
 - RAM usage, available memory, and total memory.
-- NVIDIA GPU temperature and utilization.
-- VRAM usage, available memory, and total memory.
-- GPU memory controller utilization.
-- GPU graphics clock monitoring.
-- GPU power consumption monitoring.
+- NVIDIA GPU telemetry: temperature, utilization, VRAM, memory controller utilization, graphics clock, and power consumption.
+- GPU selection with NVIDIA priority and Intel integrated graphics fallback.
+- Intel integrated graphics identification and status display when selected (telemetry not yet implemented).
 
 ### FPS Monitoring
 
@@ -91,9 +89,10 @@ The project focuses on lightweight operation, responsive updates, and extensibil
 | ---------- | ----------------- |
 | CPU        | Temperature, utilization |
 | RAM        | Total, used, available, usage percentage |
-| NVIDIA GPU | Temperature, utilization |
-| VRAM       | Total, used, free, usage percentage |
-| GPU        | Memory controller utilization, graphics clock, power consumption |
+| NVIDIA GPU | Temperature, utilization (when an NVIDIA GPU is selected) |
+| VRAM       | Total, used, free, usage percentage (NVIDIA telemetry) |
+| GPU        | Memory controller utilization, graphics clock, power consumption (NVIDIA telemetry) |
+| Intel integrated GPU | Detection and status display when selected (telemetry not yet implemented) |
 
 ## Architecture
 
@@ -150,6 +149,8 @@ Measurements represent application-side presentation timing and may differ from 
 - uv
 
 NVIDIA GPU telemetry requires a compatible NVIDIA GPU, driver, and NVML support.
+
+The application can also run with Intel integrated graphics fallback or without a supported GPU (GPU telemetry unavailable).
 
 ### Frontend
 
@@ -383,7 +384,11 @@ Missing keys and invalid values fall back to their default settings.
 
 ## NVIDIA GPU Support
 
-GameStat uses NVIDIA Management Library (NVML) to retrieve GPU telemetry.
+GameStat uses NVIDIA Management Library (NVML) to retrieve NVIDIA GPU telemetry.
+
+GPU selection priority is NVIDIA first, then Intel integrated graphics fallback. If no supported GPU is detected, GPU telemetry is unavailable.
+
+When Intel integrated graphics is selected, GameStat shows the GPU name and a status message. Intel GPU telemetry is not yet implemented.
 
 Verify that the NVIDIA driver is working:
 
@@ -430,7 +435,7 @@ Transparency, click-through behavior, always-on-top behavior, and exclusive full
 
 GameStat is actively being developed to expand hardware and desktop environment support.
 
-Additional GPU vendors, hardware monitoring capabilities, desktop environments, and display systems will be introduced progressively as development and testing continue.
+Intel integrated graphics detection is already supported. Broader GPU telemetry and additional vendor, desktop environment, and display system support will be introduced progressively as development and testing continue.
 
 ## Development Status
 
@@ -440,6 +445,8 @@ Additional GPU vendors, hardware monitoring capabilities, desktop environments, 
 | RAM monitoring | Implemented |
 | NVIDIA GPU monitoring | Implemented |
 | VRAM monitoring | Implemented |
+| GPU selection (NVIDIA priority, Intel fallback) | Implemented |
+| Intel integrated graphics detection/status display | Implemented |
 | Backend integration | Implemented |
 | Backend crash detection and recovery | Implemented |
 | C++ frontend | Implemented |
@@ -454,7 +461,7 @@ Additional GPU vendors, hardware monitoring capabilities, desktop environments, 
 | Configuration management | Implemented |
 | Metric visibility configuration | Implemented |
 | Extended game compatibility | Requires further testing |
-| Additional hardware support | Planned |
+| Additional GPU telemetry and hardware support | Planned |
 | Additional desktop environment support | Planned |
 
 ## Roadmap
@@ -463,6 +470,8 @@ Additional GPU vendors, hardware monitoring capabilities, desktop environments, 
 - [x] RAM monitoring
 - [x] NVIDIA GPU monitoring
 - [x] VRAM monitoring
+- [x] GPU selection with Intel integrated graphics fallback
+- [x] Intel integrated graphics detection/status display
 - [x] Python-to-C++ communication
 - [x] Vulkan frontend
 - [x] Compact overlay interface
@@ -477,7 +486,7 @@ Additional GPU vendors, hardware monitoring capabilities, desktop environments, 
 - [x] Backend crash detection and recovery
 - [ ] Configurable window dimensions
 - [ ] Extended game compatibility testing
-- [ ] Additional GPU and hardware support
+- [ ] Additional GPU telemetry and hardware support
 - [ ] Additional desktop environment support
 - [ ] Installation packages for Linux distributions
 - [ ] Expanded documentation

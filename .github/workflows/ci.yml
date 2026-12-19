@@ -1,0 +1,117 @@
+
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        working-directory: back
+        run: uv sync --locked
+
+      - name: Run backend tests
+        working-directory: back
+        run: uv run pytest
+
+      - name: Run frame capture Python tests
+        working-directory: back
+        run: uv run pytest ../frame-capture/tests
+
+  frame-capture:
+    name: Frame Capture Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            pkg-config \
+            libvulkan-dev \
+            libx11-dev \
+            libxext-dev \
+            libxrandr-dev \
+            libgl-dev \
+            libegl-dev
+
+      - name: Configure
+        run: |
+          cmake -S frame-capture -B frame-capture/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGAMESTAT_BUILD_VULKAN=ON \
+            -DGAMESTAT_BUILD_OPENGL=ON \
+            -DGAMESTAT_BUILD_TESTS=ON
+
+      - name: Build all targets
+        run: |
+          cmake --build frame-capture/build --parallel 2 \
+            --target \
+            gamestat_event \
+            gamestat_vulkan_layer \
+            gamestat_opengl_intercept \
+            gamestat_egl_intercept \
+            gamestat_event_test
+
+  frontend:
+    name: Frontend Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            pkg-config \
+            libvulkan-dev \
+            libglfw3-dev \
+            libpng-dev \
+            libx11-dev \
+            libxext-dev \
+            libxrandr-dev
+
+      - name: Configure
+        run: |
+          cmake -S front -B front/build \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build frontend
+        run: cmake --build front/build --parallel 2

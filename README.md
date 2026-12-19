@@ -260,7 +260,9 @@ Build it in its final location. The libraries store the path of the build direct
 
 #### 6. Register the Vulkan layer
 
-From the project root, create the layer manifest:
+If you install the frame-capture build with CMake (`cmake --install frame-capture/build --prefix "$HOME/.local"`), CMake installs the generated `VkLayer_GAMestat_frame_capture.json` manifest to `~/.local/share/vulkan/implicit_layer.d/`. The generated manifest is based on `frame-capture/manifests/VkLayer_GAMestat_frame_capture.json.in` and its `library_path` is set relative to the manifest install location.
+
+For a manual build-directory setup (no `cmake --install`), create a manifest that points to the built layer library. The manifest fields must match the template (`name`, `type`, `library_path`, `api_version`, `implementation_version`, `description`, `functions`, `enable_environment`, `disable_environment`):
 
 ```bash
 PROJECT_ROOT="$(pwd)"
@@ -292,6 +294,8 @@ cat > ~/.local/share/vulkan/implicit_layer.d/VkLayer_GAMestat_frame_capture.json
 }
 EOF
 ```
+
+Replace `library_path` with the actual path to `libgamestat_vulkan_layer.so` if your build directory is different. If the build directory is moved or rebuilt in a different location, update the manifest or reinstall it.
 
 ## Running GameStat
 
